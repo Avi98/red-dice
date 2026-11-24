@@ -33,3 +33,8 @@ class AsyncTcpServer:
                     server.setblocking(False)
 
                     client_fd = client_socket.fileno()
+                    conn, _ = client_socket.accept()
+
+                    conn.setblocking(False)
+                    print("accepting connection:", conn.getpeername())
+                    conn.close()
