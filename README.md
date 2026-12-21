@@ -44,7 +44,7 @@ uv run redis
 
 ## Current status
 
-- [x] Async TCP server skeleton (kqueue-based, macOS)
+- [x] Async TCP server skeleton (epoll-based, Linux)
 - [ ] Connection accept loop
 - [ ] RESP2 protocol parser
 - [ ] Command dispatch (GET / SET / DEL ...)
