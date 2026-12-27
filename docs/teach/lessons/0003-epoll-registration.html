@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0003 · epoll registration: three verbs, one mask per fd</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0003 · Builds on <a href="0001-one-stray-dot-breaks-the-import.html">0001</a> · ~20 min · Linux (on a Mac: Docker)</p>
+<h1>epoll registration: three verbs, one mask per fd</h1>
+<p class="subtitle">How to tell the Linux kernel what to watch, how to change it, and how to stop. This is the branch your Redis-in-production actually runs.</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  You'll predict, then confirm on real Linux, how epoll behaves when a client connects, sends, and hangs up, and when you register the same fd twice. Then you'll write the right epoll call for each situation from memory.
+</div>
+
+<p class="note"><span class="os-tag">Linux only</span> epoll is a Linux kernel API: <code>select.epoll</code> doesn't exist on macOS. On your Mac, run every experiment in Docker, which has a real Linux kernel. Start it once with <code>colima start</code>. Colima only shares your home folder with containers, so the commands below pipe scripts in through stdin, which works from any folder.</p>
+
+<h2>1 · Three verbs, one kernel call</h2>
+
+<p>epoll gives each action <a href="https://docs.python.org/3/library/select.html#edge-and-level-trigger-polling-epoll-objects">its own method</a>. All three call the same syscall, <a href="https://man7.org/linux/man-pages/man2/epoll_ctl.2.html"><code>epoll_ctl</code></a>, with a different <em>op</em>:</p>
+
+<table>
+  <tr><th>Python</th><th><code>epoll_ctl</code> op</th><th>Fails with…</th></tr>
+  <tr><td><code>ep.register(fd, mask)</code></td><td><code>EPOLL_CTL_ADD</code></td><td><code>FileExistsError</code> if fd is already registered</td></tr>
+  <tr><td><code>ep.modify(fd, mask)</code></td><td><code>EPOLL_CTL_MOD</code></td><td><code>FileNotFoundError</code> if fd isn't registered</td></tr>
+  <tr><td><code>ep.unregister(fd)</code></td><td><code>EPOLL_CTL_DEL</code></td><td><code>FileNotFoundError</code> if fd isn't registered</td></tr>
+</table>
+<p class="note">The error cases are <code>EEXIST</code> and <code>ENOENT</code> in the <a href="https://man7.org/linux/man-pages/man2/epoll_ctl.2.html">epoll_ctl(2) man page</a>. Python turns them into <code>FileExistsError</code> and <code>FileNotFoundError</code>. Lab experiments 3 and 7 below show both.</p>
+
+<h2>2 · One fd, one mask</h2>
+
+<p>This is the idea everything else rests on. epoll keeps <strong>one entry per fd</strong>, with a <strong>bitmask</strong> of everything you care about:</p>
+
+<table>
+  <tr><th>Bit</th><th>Value</th><th>Means</th><th>Do you register it?</th></tr>
+  <tr><td><code>EPOLLIN</code></td><td>1</td><td>Readable (listener: a client is waiting)</td><td>Yes, almost always</td></tr>
+  <tr><td><code>EPOLLOUT</code></td><td>4</td><td>Writable (send buffer has room)</td><td>Only while you have something to send</td></tr>
+  <tr><td><code>EPOLLRDHUP</code></td><td>8192</td><td>Peer closed or stopped writing</td><td>Optional, but makes hang-ups explicit</td></tr>
+  <tr><td><code>EPOLLERR</code>, <code>EPOLLHUP</code></td><td>8, 16</td><td>Error or hang-up</td><td><strong>No</strong>: the kernel always reports these (<a href="https://man7.org/linux/man-pages/man2/epoll_ctl.2.html">epoll_ctl(2)</a>)</td></tr>
+</table>
+
+<p>So “watch for read <em>and</em> write” is <strong>one</strong> call with <code>EPOLLIN | EPOLLOUT</code>. And because the entry already exists, changing your mind later is <code>modify</code>, never a second <code>register</code>.</p>
+
+<p>Redis has to make that same choice every time it adds interest in an fd. From <a href="https://github.com/redis/redis/blob/unstable/src/ae_epoll.c"><code>aeApiAddEvent</code></a>:</p>
+<figure>
+<pre><span class="dim">/* If the fd was already monitored for some event, we need a MOD
+ * operation. Otherwise we need an ADD operation. */</span>
+int op = eventLoop-&gt;events[fd].mask == AE_NONE ? EPOLL_CTL_ADD : EPOLL_CTL_MOD;
+mask |= eventLoop-&gt;events[fd].mask; <span class="dim">/* Merge old events */</span></pre>
+<figcaption>Redis remembers each fd's current mask in its own table, so it knows whether to ADD or MOD and can merge old and new bits. Your notifier will need the same memory.</figcaption>
+</figure>
+
+<h2 id="lab">3 · Lab: predict, then run on Linux</h2>
+
+<div class="recall">Write down all ten output lines before running. Pay most attention to lines 4a, 4b and 6. They're the ones that surprise people.</div>
+
+<p>Save as <code>ep_lab.py</code>:</p>
+
+<pre>import select
+import socket
+
+ep = select.epoll()
+srv = socket.socket()
+srv.bind(("127.0.0.1", 0))
+srv.listen()
+srv.setblocking(False)
+
+<span class="dim"># 1. Wait on an empty epoll, without blocking</span>
+print("1:", ep.poll(0))
+
+<span class="dim"># 2. Register the listener for readable, then two clients connect</span>
+ep.register(srv.fileno(), select.EPOLLIN)
+c1 = socket.create_connection(srv.getsockname())
+c2 = socket.create_connection(srv.getsockname())
+print("2:", ep.poll(1.0), "listener fd:", srv.fileno())
+
+<span class="dim"># 3. Register the listener a second time</span>
+try:
+    ep.register(srv.fileno(), select.EPOLLIN)
+except OSError as err:
+    print("3:", type(err).__name__, err)
+
+<span class="dim"># 4. Accept; watch the client for read AND write; then the client sends 6 bytes</span>
+conn, _ = srv.accept()
+srv.accept()
+ep.register(conn.fileno(), select.EPOLLIN | select.EPOLLOUT)
+mine = lambda: [m for fd, m in ep.poll(1.0) if fd == conn.fileno()]
+print("4a:", mine())
+c1.sendall(b"PING\r\n")
+print("4b:", mine())
+
+<span class="dim"># 5. Switch to read-only interest; wait twice without reading</span>
+ep.modify(conn.fileno(), select.EPOLLIN | select.EPOLLRDHUP)
+print("5:", mine(), mine())
+
+<span class="dim"># 6. Read, then the client hangs up</span>
+conn.recv(100)
+c1.close()
+m = mine()[0]
+print("6:", m, bool(m &amp; select.EPOLLIN), bool(m &amp; select.EPOLLRDHUP), conn.recv(100))
+
+<span class="dim"># 7. Stop watching, then try again (and try to modify)</span>
+ep.unregister(conn.fileno())
+for call in (lambda: ep.unregister(conn.fileno()), lambda: ep.modify(conn.fileno(), select.EPOLLIN)):
+    try:
+        call()
+    except OSError as err:
+        print("7:", type(err).__name__, err)</pre>
+
+<p>On your Mac:</p>
+<pre>docker run --rm -i python:3.12-slim python - &lt; ep_lab.py</pre>
+<p>On a Linux machine, run <code>python3 ep_lab.py</code> directly.</p>
+
+<details>
+<summary>Reveal output (recorded on Linux 6.8, Python 3.12, 2026-12-12) and what each line teaches</summary>
+<pre>1: []
+2: [(4, 1)] listener fd: 4
+3: FileExistsError [Errno 17] File exists
+4a: [4]
+4b: [5]
+5: [1] [1]
+6: 8193 True True b''
+7: FileNotFoundError [Errno 2] No such file or directory
+7: FileNotFoundError [Errno 2] No such file or directory</pre>
+<ol>
+  <li><strong><code>poll(0)</code> doesn't block.</strong> Nothing is registered, so you get an empty list immediately.</li>
+  <li>An <strong><code>(fd, mask)</code> tuple</strong>: fd 4 (the epoll object itself took fd 3), mask 1 = <code>EPOLLIN</code>. Two clients are waiting, but there's <strong>no count</strong> of them. If you need to know how many, keep calling <code>accept()</code> until it raises <code>BlockingIOError</code>.</li>
+  <li><strong>Registering twice is an error</strong> (<code>EEXIST</code>). Use <code>modify</code>.</li>
+  <li><strong>4a: mask 4 = writable, straight away</strong>, even though you have nothing to send. An idle socket's send buffer has room, so <code>EPOLLOUT</code> fires on every poll. That's why you register write interest only while there's data to send.<br>
+      <strong>4b: mask 5 = 1 | 4, in <em>one</em> tuple.</strong> Read and write readiness for one fd always arrive together.</li>
+  <li>After <code>modify</code> to read-only, the 6 unread bytes are reported <strong>on every poll</strong>: epoll is level-triggered by default (<code>EPOLLET</code> would change that).</li>
+  <li><strong>8193 = 8192 + 1 = <code>EPOLLRDHUP | EPOLLIN</code>.</strong> A hang-up looks like “readable”, and <code>recv</code> then returns <code>b''</code>. Test bits with <code>&amp;</code>, never <code>==</code>.</li>
+  <li>Unregistering or modifying an fd that isn't registered is an error (<code>ENOENT</code>). Unregister once, and do it <em>before</em> closing the socket. After <code>close()</code>, <code>sock.fileno()</code> returns −1, so <code>unregister(sock.fileno())</code> raises <code>ValueError</code>. Even with the fd number saved beforehand, <code>unregister(fd)</code> raises <code>OSError: [Errno 9] Bad file descriptor</code>, which Python stopped ignoring in 3.9 (<a href="https://docs.python.org/3/library/select.html#select.epoll.unregister">docs</a>). I checked both on Linux.</li>
+</ol>
+</details>
+
+<h3>Bonus: what if you leave the mask out?</h3>
+<p><code>register(fd[, eventmask])</code> has an optional mask. I registered an <em>idle</em> connected client with no mask, and the first poll returned <code>[(6, 4)]</code>: writable. The default mask includes <code>EPOLLOUT</code>, so an event loop using it would wake up on every poll for nothing. <strong>Always pass the mask.</strong></p>
+
+<h2>4 · Check yourself</h2>
+
+<div class="quiz">
+  <div class="q" data-answer="2">
+    <p>1. A client fd is registered with <code>EPOLLIN</code>. You now have a reply to send, so you want write readiness as well. Which call?</p>
+    <div class="opts">
+      <button class="opt" data-why="The fd is already registered, so this raises FileExistsError (lab line 3)."><code>ep.register(fd, EPOLLIN | EPOLLOUT)</code></button>
+      <button class="opt" data-why="This replaces the mask, so you'd stop hearing about reads and hang-ups."><code>ep.modify(fd, EPOLLOUT)</code></button>
+      <button class="opt" data-why="One entry per fd: modify replaces the whole mask, so include every bit you still want."><code>ep.modify(fd, EPOLLIN | EPOLLOUT)</code></button>
+      <button class="opt" data-why="Already registered, so this raises FileExistsError, and the mask drops read interest too."><code>ep.register(fd, EPOLLOUT)</code></button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>2. <code>ep.poll()</code> returns <code>[(7, 5)]</code>. What does it mean?</p>
+    <div class="opts">
+      <button class="opt" data-why="The tuple is (fd, mask): 5 = EPOLLIN (1) | EPOLLOUT (4).">fd 7 is readable and writable</button>
+      <button class="opt" data-why="The order is (fd, mask), not (mask, fd).">fd 5 has seven ready events</button>
+      <button class="opt" data-why="epoll reports readiness bits only, never a byte count.">fd 7 has five bytes waiting</button>
+      <button class="opt" data-why="epoll reports readiness bits only, never a connection count.">fd 7 had five pending connections</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>3. Why does registering an idle client socket <em>without</em> a mask make the loop spin?</p>
+    <div class="opts">
+      <button class="opt" data-why="Edge-triggered mode only applies if you pass EPOLLET.">The default mask is edge-triggered mode</button>
+      <button class="opt" data-why="It is watched. The bonus experiment returned an event straight away.">No mask means nothing gets watched</button>
+      <button class="opt" data-why="One-shot would make it quieter, not busier.">The default mask includes EPOLLONESHOT interest</button>
+      <button class="opt" data-why="An idle socket is always writable, so every poll returns at once (bonus experiment: [(6, 4)]).">The default mask includes EPOLLOUT interest</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>4. A client registered with <code>EPOLLIN | EPOLLRDHUP</code> hangs up, and <code>m = 8193</code>. Which test detects the hang-up?</p>
+    <div class="opts">
+      <button class="opt" data-why="8193 also has EPOLLIN set, so == is False."><code>m == select.EPOLLRDHUP</code></button>
+      <button class="opt" data-why="8193 = 8192 | 1. The & isolates the RDHUP bit."><code>m &amp; select.EPOLLRDHUP</code></button>
+      <button class="opt" data-why="OUT means writable, not closed."><code>m &amp; select.EPOLLOUT</code></button>
+      <button class="opt" data-why="EPOLLHUP (16) isn't set in 8193; RDHUP is the half-close bit."><code>m == select.EPOLLHUP</code></button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>5. How does Redis's <code>aeApiAddEvent</code> choose between <code>EPOLL_CTL_ADD</code> and <code>EPOLL_CTL_MOD</code>?</p>
+    <div class="opts">
+      <button class="opt" data-why="It never tries and fails. It knows in advance from its own table.">Tries ADD first, and retries with MOD after</button>
+      <button class="opt" data-why="The first registration of every fd must be ADD.">Always uses MOD after the first poll call</button>
+      <button class="opt" data-why="eventLoop->events[fd].mask == AE_NONE ? ADD : MOD. It remembers what it registered.">Checks whether the fd already has a mask</button>
+      <button class="opt" data-why="epoll has no 'what is registered?' query. That's why Redis keeps its own table.">Asks the kernel which events are registered now</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>6. A client registered with <code>EPOLLIN</code> sent data, and you didn't <code>recv</code> it. What does the next <code>ep.poll(1.0)</code> do?</p>
+    <div class="opts">
+      <button class="opt" data-why="That's edge-triggered behaviour, which you only get with EPOLLET.">Stays silent until new data</button>
+      <button class="opt" data-why="Level-triggered by default: unread data is reported on every poll (lab line 5).">Reports the fd again</button>
+      <button class="opt" data-why="poll never raises for unread data. BlockingIOError comes from recv on an empty socket.">Raises BlockingIOError from poll</button>
+      <button class="opt" data-why="epoll never unregisters an fd on its own while it's open.">Unregisters the fd automatically</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+
+<h2>5 · Drill: write the epoll call from memory</h2>
+<p>Each line is a moment in an event loop's life. Write the epoll call for it, with <code>ep</code> as the epoll object, then press Enter. Spacing, the <code>select.</code> prefix and the order of <code>|</code> bits don't matter. Do these again in a few days, without looking.</p>
+
+<div class="drill">
+  <div class="item" data-accept="ep.register(fd, select.EPOLLIN)">
+    <p>a. A new client was just accepted. Start watching its fd for reading.</p>
+  </div>
+  <div class="item" data-accept="ep.poll(1.0)||ep.poll(1)||ep.poll(timeout=1.0)||ep.poll(timeout=1)||ep.poll(1.0, 64)||ep.poll(1, 64)||ep.poll(timeout=1.0, maxevents=64)">
+    <p>b. Wait up to one second for any registered fd to become ready.</p>
+  </div>
+  <div class="item" data-accept="ep.modify(fd, select.EPOLLIN | select.EPOLLOUT)">
+    <p>c. The fd is already watched for reading. You have a reply to send, so also watch writing.</p>
+  </div>
+  <div class="item" data-accept="ep.modify(fd, select.EPOLLIN)">
+    <p>d. The reply is fully sent. Stop watching writing, but keep reading.</p>
+  </div>
+  <div class="item" data-accept="ep.unregister(fd)">
+    <p>e. The client hung up. Stop watching it entirely (before you close it).</p>
+  </div>
+</div>
+
+<h2>6 · Apply it to your notifier</h2>
+<p>Right now <code>Notifier.register(server)</code> can only add read interest for one socket. Lesson 3 of your course (client <code>recv</code> and close) needs more than that. Before writing code, answer these three questions in <code>NOTES.md</code> or as a comment:</p>
+<ol class="steps">
+  <li>What will your notifier's <em>change interest</em> method be called, and what arguments will it take? Will it hide the difference between <code>register</code> and <code>modify</code> the way Redis does?
+    <details><summary>Hint</summary><p>Redis's interface is “add these events to this fd” / “remove these events from this fd”. The backend decides ADD vs MOD vs DEL.</p></details></li>
+  <li>Where will you store each fd's current mask, so you know when <code>modify</code> is needed?
+    <details><summary>Hint</summary><p>Redis uses an array indexed by fd (<code>eventLoop-&gt;events[fd].mask</code>). In Python a dict keyed by fd works.</p></details></li>
+  <li>When a client disconnects, in what order do you unregister and close, and why?
+    <details><summary>Hint</summary><p>Lab line 7, and what <code>fileno()</code> returns after <code>close()</code>.</p></details></li>
+</ol>
+<p>Paste your answers to your teacher agent. I'll check them against how Redis's <code>ae</code> does it before you write code.</p>
+
+<h2>7 · Primary source</h2>
+<p>Read the <a href="https://man7.org/linux/man-pages/man2/epoll_ctl.2.html"><strong>epoll_ctl(2) man page</strong></a>, especially the descriptions of <code>EPOLLIN</code>, <code>EPOLLOUT</code>, <code>EPOLLRDHUP</code>, <code>EPOLLHUP</code> and the ERRORS section. Then reread <a href="https://github.com/redis/redis/blob/unstable/src/ae_epoll.c"><code>ae_epoll.c</code></a>'s <code>aeApiAddEvent</code> and <code>aeApiDelEvent</code>. Notice that deleting <em>some</em> events is a MOD, and only deleting the last one is a DEL.</p>
+<p>Quick reference: <a href="../reference/epoll-registration.html">epoll registration cheat sheet</a>.</p>
+
+<footer>
+  <p><strong>Stuck or curious?</strong> Ask your teacher agent anything: “when would Redis use EPOLLET?”, “why doesn't epoll count pending connections?”, or paste your notifier design for review.</p>
+  <p>Previous: <a href="0001-one-stray-dot-breaks-the-import.html">0001 · one stray dot</a> · Next: <a href="0004-data-descriptors-beat-the-instance-dict.html">0004 · data descriptors</a> · Mission: understand Redis's event loop for work, by rebuilding it.</p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/drill.js"></script>
+</body>
+</html>

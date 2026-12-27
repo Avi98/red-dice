@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0004 · Data descriptors beat the instance dict</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0004 · Python side-quest from <code>micro_lesson/attribute_lesson.py</code> · ~10 min · same on macOS &amp; Linux</p>
+<h1>Data descriptors beat the instance dict</h1>
+<p class="subtitle">Why <code>user.name</code> prints <code>Descriptor Value</code> when <code>user.__dict__["name"]</code> holds <code>"hi disc"</code>.</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  You'll be able to predict what any <code>obj.attr</code> returns by walking the three lookup steps, and say why <code>self.poll = …</code> works in your notifier while <code>self.notifier = …</code> would crash.
+</div>
+
+<p class="note"><span class="os-tag">Both OSes</span> This is pure CPython. Nothing here touches the kernel, so macOS and Linux behave the same. Run it with plain <code>python3</code>, no Docker needed.</p>
+
+<h2>1 · The short answer</h2>
+
+<p>Your <code>DataDescriptor</code> defines <code>__set__</code>. That one method changes how Python treats it. <a href="https://docs.python.org/3/howto/descriptor.html#descriptor-protocol">The Descriptor HowTo</a> says:</p>
+<blockquote>“If an object defines <code>__set__()</code> or <code>__delete__()</code>, it is considered a <strong>data descriptor</strong>. Descriptors that only define <code>__get__()</code> are called non-data descriptors.”</blockquote>
+<p>And data descriptors win over the instance's own dictionary:</p>
+<blockquote>“If an instance's dictionary has an entry with the same name as a data descriptor, the data descriptor takes precedence.”</blockquote>
+<p>So <code>"hi disc"</code> really is stored in <code>user.__dict__</code>, but <code>user.name</code> never reads it.</p>
+
+<h2>2 · The lookup ladder</h2>
+
+<p><code>user.name</code> calls <code>object.__getattribute__</code>, which looks in this order (<a href="https://docs.python.org/3/howto/descriptor.html#invocation-from-an-instance">HowTo: invocation from an instance</a>):</p>
+
+<table>
+  <tr><th>Step</th><th>Look for…</th><th>Your file</th></tr>
+  <tr><td>1</td><td>A <strong>data descriptor</strong> named <code>name</code> on <code>type(user)</code> or its bases (the MRO)</td><td>✅ <code>User.name</code> has <code>__set__</code>. Call <code>__get__</code>, <strong>stop</strong>.</td></tr>
+  <tr><td>2</td><td><code>user.__dict__["name"]</code></td><td>Never reached</td></tr>
+  <tr><td>3</td><td>A non-data descriptor (only <code>__get__</code>) on the class, then a plain class attribute</td><td>Never reached</td></tr>
+  <tr><td>4</td><td><code>__getattr__</code>, if defined, or else <code>AttributeError</code></td><td>Never reached</td></tr>
+</table>
+
+<p>Here is the HowTo's pure-Python version of that step, trimmed. Find the line that answers your question:</p>
+<figure>
+<pre>cls_var = find_name_in_mro(type(obj), name, null)      <span class="dim"># User.name, the DataDescriptor()</span>
+descr_get = getattr(type(cls_var), '__get__', null)
+if descr_get is not null:
+<span class="hl">    if hasattr(type(cls_var), '__set__') or hasattr(type(cls_var), '__delete__'):
+        return descr_get(cls_var, obj, objtype)        # data descriptor</span>
+if name in vars(obj):
+    return vars(obj)[name]                             <span class="dim"># instance variable</span>
+if descr_get is not null:
+    return descr_get(cls_var, obj, objtype)            <span class="dim"># non-data descriptor</span></pre>
+<figcaption>From <a href="https://docs.python.org/3/howto/descriptor.html#invocation-from-an-instance">“Invocation from an instance”</a>. It checks the <em>type</em> of the class attribute for <code>__set__</code>, before it ever opens <code>vars(obj)</code>.</figcaption>
+</figure>
+
+<p>Why this order? A data descriptor has said “I control writes to this name”. If a stray entry in <code>__dict__</code> could hide it, reads and writes would go to two different places. <code>property</code> relies on this guarantee.</p>
+
+<h2>3 · Lab: predict, then run</h2>
+
+<div class="recall">Write down what each numbered line prints before you run it. Line 3 is the one most people get wrong.</div>
+
+<p>Save next to your file as <code>micro_lesson/ladder_lab.py</code>:</p>
+<pre>class Data:
+    def __get__(self, inst, owner): return "Descriptor Value"
+    def __set__(self, inst, v): return "Set Instance Value"
+
+class NonData:                      <span class="dim"># only __get__</span>
+    def __get__(self, inst, owner): return "Descriptor Value"
+
+class DelOnly:                      <span class="dim"># __get__ + __delete__, no __set__</span>
+    def __get__(self, inst, owner): return "Descriptor Value"
+    def __delete__(self, inst): pass
+
+class A: name = Data()
+class B: name = NonData()
+class C: name = DelOnly()
+
+a = A(); a.__dict__["name"] = "hi disc"; print(1, a.name, vars(a))
+b = B(); b.__dict__["name"] = "hi disc"; print(2, b.name)
+a2 = A(); a2.name = "x";                 print(3, a2.name, vars(a2))
+c = C(); c.__dict__["name"] = "hi disc"; print(4, c.name)
+b.name = "plain";                        print(5, b.name, vars(b))</pre>
+
+<details><summary>Show output (Python 3.12.8, verified)</summary>
+<pre>1 Descriptor Value {'name': 'hi disc'}
+2 hi disc
+3 Descriptor Value {}
+4 Descriptor Value
+5 plain {'name': 'plain'}</pre>
+<ol>
+  <li>Your original case. The value sits in <code>__dict__</code>, but step 1 of the ladder wins.</li>
+  <li>Remove <code>__set__</code> and the descriptor drops to step 3, so the instance dict wins.</li>
+  <li><code>a2.name = "x"</code> calls <code>Data.__set__</code>. Assignment goes through the data descriptor too, so nothing is written to <code>__dict__</code>. <code>__set__</code>'s return value is <strong>thrown away</strong>, so <code>"Set Instance Value"</code> appears nowhere.</li>
+  <li><code>__delete__</code> alone is enough to make a data descriptor.</li>
+  <li>For a non-data descriptor, assignment just writes to <code>__dict__</code>, and from then on that entry hides the descriptor.</li>
+</ol>
+</details>
+
+<h2>4 · Quiz: retrieval</h2>
+<div class="quiz">
+  <div class="q" data-answer="1">
+    <p>1. <code>class B: name = NonData()</code> (only <code>__get__</code>). After <code>b.__dict__["name"] = "hi disc"</code>, what is <code>b.name</code>?</p>
+    <div class="opts">
+      <button class="opt" data-why="That's only for data descriptors. NonData has no __set__ or __delete__, so it's step 3."><code>'Descriptor Value'</code></button>
+      <button class="opt" data-why="Non-data descriptors sit below the instance dict, so __dict__ wins."><code>'hi disc'</code></button>
+      <button class="opt" data-why="The name is found in __dict__, so no error is raised.">an <code>AttributeError</code></button>
+      <button class="opt" data-why="__get__ returns a string and nothing returns None here.">the value <code>None</code></button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>2. With your <code>DataDescriptor</code>, a fresh <code>user</code> runs <code>user.name = "x"</code>. What is <code>vars(user)</code>?</p>
+    <div class="opts">
+      <button class="opt" data-why="Assignment calls DataDescriptor.__set__, which never writes to __dict__."><code>{'name': 'x'}</code></button>
+      <button class="opt" data-why="The return value of __set__ is discarded, not stored."><code>{'name': 'Set Instance Value'}</code></button>
+      <button class="opt" data-why="__get__ runs only on reads, and nothing stores its result."><code>{'name': 'Descriptor Value'}</code></button>
+      <button class="opt" data-why="__set__ ran and did nothing with the value, so the dict stays empty (lab line 3)."><code>{}</code></button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>3. A descriptor class defines <code>__get__</code> plus one more method. Which one makes it a <em>data</em> descriptor?</p>
+    <div class="opts">
+      <button class="opt" data-why="__set__ or __delete__, either one is enough (lab line 4)."><code>__delete__</code></button>
+      <button class="opt" data-why="__init__ is ordinary construction and plays no part in the descriptor protocol."><code>__init__</code></button>
+      <button class="opt" data-why="__call__ makes it callable, not a data descriptor."><code>__call__</code></button>
+      <button class="opt" data-why="__set_name__ tells it its name, but doesn't make it a data descriptor."><code>__set_name__</code></button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>4. In your <code>notifier.py</code>, <code>NotifierAbc.notifier</code> is a <code>@property</code> with no setter. What does <code>n.notifier = None</code> do?</p>
+    <div class="opts">
+      <button class="opt" data-why="property is a data descriptor, so assignment never reaches __dict__.">Stores None in __dict__</button>
+      <button class="opt" data-why="The property's getter reads self.poll, but assigning doesn't call it.">Sets n.poll to None</button>
+      <button class="opt" data-why="property always defines __set__. Without a setter, it raises: “property 'notifier' of … object has no setter”.">Raises AttributeError: no setter</button>
+      <button class="opt" data-why="Python never silently ignores an assignment to a property.">Silently ignores the assignment</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+
+<h2>5 · Apply it to your code</h2>
+<ol class="steps">
+  <li>In <code>src/redis_event_loop/core/notifier.py</code>, <code>notifier</code> is a <code>@property</code>. Run <code>python3 -c "print(hasattr(property, '__set__'))"</code>. Using the ladder, explain why <code>n.notifier</code> can't be overwritten per instance, while <code>n.poll</code> (a plain instance attribute) can.
+    <details><summary>Hint</summary><p>It prints <code>True</code>. So <code>property</code> is a data descriptor: reads and writes of <code>notifier</code> always go through it, at step 1.</p></details></li>
+  <li>Spot it: in <code>attribute_lesson.py</code>, the annotation <code>instance: DataDescriptor</code> is wrong. What object does <code>instance</code> actually receive? What about <code>owner</code>? And what should <code>__set__</code> return?
+    <details><summary>Hint</summary><p>Add <code>print(instance, owner)</code> inside <code>__get__</code>, then run it once as <code>user.name</code> and once as <code>User.name</code>.</p></details></li>
+  <li>Make it store per-instance values: change <code>DataDescriptor</code> so that <code>user.name = "x"</code> followed by <code>user.name</code> returns <code>"x"</code>, while the descriptor keeps control of the attribute.
+    <details><summary>Hint</summary><p>Look up <code>__set_name__</code> in the HowTo. Store under a <em>different</em> key, such as <code>"_name"</code>. Storing under <code>"name"</code> works for writes, but reads still hit step 1.</p></details></li>
+</ol>
+<p>Paste your answers or code to your teacher agent and I'll check them.</p>
+
+<h2>6 · Primary source</h2>
+<p>Read Raymond Hettinger's <a href="https://docs.python.org/3/howto/descriptor.html"><strong>Descriptor HowTo Guide</strong></a>, from “Descriptor protocol” through “Invocation from an instance” (about 10 minutes). The formal rule is in the language reference under <a href="https://docs.python.org/3/reference/datamodel.html#invoking-descriptors">Invoking Descriptors</a>.</p>
+<p>Quick reference: <a href="../reference/attribute-lookup.html">attribute lookup cheat sheet</a>.</p>
+
+<footer>
+  <p><strong>Stuck or curious?</strong> Ask your teacher agent anything, for example: “why are methods non-data descriptors?”, “where does <code>__slots__</code> fit on the ladder?”, or “how does class-level lookup (<code>User.name</code>) differ?”</p>
+  <p>Previous: <a href="0003-epoll-registration.html">0003 · epoll registration</a> · Next: <a href="0006-epoll-descriptor-guards-the-poll.html">0006 · An EpollDescriptor guards self.poll</a> · Mission: understand Redis's event loop for work, by rebuilding it.</p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

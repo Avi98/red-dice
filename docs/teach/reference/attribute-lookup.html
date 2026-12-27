@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Attribute lookup &amp; descriptors (Python)</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Python internals · same on every OS</p>
+<h1>Attribute lookup &amp; descriptors</h1>
+<p class="subtitle"><code>obj.x</code> checks data descriptors first, then the instance dict, then everything else.</p>
+
+<h2>Read: <code>obj.x</code></h2>
+<table>
+  <tr><th>#</th><th>Source</th><th>Wins if…</th></tr>
+  <tr><td>1</td><td>Data descriptor on <code>type(obj).__mro__</code></td><td>its type has <code>__set__</code> or <code>__delete__</code></td></tr>
+  <tr><td>2</td><td><code>obj.__dict__["x"]</code></td><td>key present</td></tr>
+  <tr><td>3</td><td>Non-data descriptor (only <code>__get__</code>, e.g. functions → methods)</td><td>found on the class</td></tr>
+  <tr><td>4</td><td>Plain class attribute</td><td>found on the class</td></tr>
+  <tr><td>5</td><td><code>__getattr__</code>, else <code>AttributeError</code></td><td>nothing above matched</td></tr>
+</table>
+
+<h2>Write: <code>obj.x = v</code></h2>
+<table>
+  <tr><th>Class attribute is…</th><th>What happens</th></tr>
+  <tr><td>Data descriptor</td><td><code>D.__set__(obj, v)</code>. Return value discarded. <code>__dict__</code> untouched unless <code>__set__</code> writes to it.</td></tr>
+  <tr><td><code>property</code> with no setter</td><td><code>AttributeError: property 'x' of … has no setter</code></td></tr>
+  <tr><td>Anything else / absent</td><td><code>obj.__dict__["x"] = v</code></td></tr>
+</table>
+
+<h2>Signatures</h2>
+<pre>def __get__(self, instance, owner=None): ...   <span class="dim"># instance is None for Class.x</span>
+def __set__(self, instance, value) -> None: ...
+def __delete__(self, instance) -> None: ...
+def __set_name__(self, owner, name) -> None: ...  <span class="dim"># called at class creation</span></pre>
+
+<h2>Common built-ins</h2>
+<table>
+  <tr><th>Object</th><th>Kind</th></tr>
+  <tr><td><code>property</code></td><td>data (always has <code>__set__</code>)</td></tr>
+  <tr><td>functions / methods</td><td>non-data → instance dict can shadow them</td></tr>
+  <tr><td><code>__slots__</code> members</td><td>data</td></tr>
+</table>
+
+<h2 id="managed-attribute">Recipe: managed attribute</h2>
+<pre>class Checked:
+    def __set_name__(self, owner, name):
+        self.private = "_" + name                  <span class="dim"># once, at class creation</span>
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self                            <span class="dim"># Class.attr</span>
+        return instance.__dict__.get(self.private) <span class="dim"># None until set</span>
+    def __set__(self, instance, value):
+        ...validate value, raise TypeError/ValueError...
+        instance.__dict__[self.private] = value    <span class="dim"># per instance</span></pre>
+<table>
+  <tr><th>Trap</th><th>Symptom</th></tr>
+  <tr><td>Value stored on the descriptor (<code>self.value</code>)</td><td>Every instance shares it</td></tr>
+  <tr><td><code>setattr(instance, name, v)</code> / <code>instance.name</code> inside it</td><td><code>RecursionError</code></td></tr>
+  <tr><td>Class attr name = a module-level type alias used in annotations</td><td><code>TypeError: unsupported operand type(s) for |</code> at import</td></tr>
+  <tr><td><code>__init__</code> assigns <code>None</code> but <code>__set__</code> rejects it</td><td>Crash on construction</td></tr>
+</table>
+
+<p class="note">Sources: <a href="https://docs.python.org/3/howto/descriptor.html#invocation-from-an-instance">Descriptor HowTo</a> · <a href="https://docs.python.org/3/reference/datamodel.html#invoking-descriptors">Data model: Invoking Descriptors</a> · Lessons: <a href="../lessons/0004-data-descriptors-beat-the-instance-dict.html">0004</a>, <a href="../lessons/0006-epoll-descriptor-guards-the-poll.html">0006</a> · <a href="https://docs.python.org/3/howto/descriptor.html#managed-attributes">HowTo: Managed attributes</a></p>
+
+</main>
+</body>
+</html>

@@ -18,8 +18,8 @@ socket(AF_INET, ...)   ->  fd 9   (network endpoint)
 ```
 
 Both are "files" to the kernel. You read from them, write to them, and close them
-with the same syscalls. Even the event notifiers we'll meet later (`kqueue`, `epoll`)
-are fds themselves — that's why `select.kqueue()` has a `fromfd()` method.
+with the same syscalls. Even the event notifier we'll meet later (`epoll`) is an fd
+itself — that's why `select.epoll()` objects have `fileno()` and a `fromfd()` method.
 
 **Consequence:** anything that works on files (non-blocking mode, readiness
 polling, `close()`) works on sockets. The whole Unix design composes.
@@ -139,15 +139,16 @@ just to be told "not yet" ten million times a second. Which raises the real ques
 
 ---
 
-## 4. Event notifiers: `kqueue` and `epoll`
+## 4. The event notifier: `epoll`
 
-That question is answered by the OS's **event notification APIs**. They answer one
-question efficiently:
+That question is answered by the kernel's **event notification API**. On Linux
+that's `epoll`, and it answers one question efficiently:
 
 > *"Here are 10,000 fds. Sleep until **any** of them are ready, then tell me which."*
 
 One thread watches every socket in the server. This is precisely how real Redis
-serves tens of thousands of clients on a single thread. The generic loop:
+serves tens of thousands of clients on a single thread (its Linux backend is
+[`ae_epoll.c`](https://github.com/redis/redis/blob/unstable/src/ae_epoll.c)). The generic loop:
 
 ```
 events = notifier.wait()          # sleeps here — zero CPU while idle
@@ -156,36 +157,28 @@ for event in events:
     else:                  recv()/send()  # existing client spoke
 ```
 
-Our code picks the OS-native API at runtime:
+This project is **Linux-only**: the code calls `select.epoll` directly, with no
+platform branches. `select.epoll` doesn't exist on macOS, so on a Mac you run the
+server in Docker (`docker-compose up --build`, after `colima start`).
 
-```python
-if hasattr(select, "kqueue"):        # macOS / BSD
-    event_buff = select.kqueue()
-elif hasattr(select, "epoll"):       # Linux
-    event_buff = select.epoll()
-```
+### The `select.epoll` API in one table
 
-Same code runs natively on the laptop **and** inside the Linux Docker container.
-
-### The two APIs are *not* interchangeable
-
-| | `kqueue` (macOS/BSD) | `epoll` (Linux) |
+| Step | Call | Notes |
 |---|---|---|
-| Register an fd | submit a `select.kevent(fd, KQ_FILTER_READ, KQ_EV_ADD)` **changelist** to `control()` | `register(fd, select.EPOLLIN)` |
-| Wait for events | `control(None, max_events, timeout)` — `max_events` must be > 0 | `poll(timeout)` returns `[(fd, mask), ...]` |
-| "Modify" call | n/a — resubmit changelist | `control()` with **no args** = modify registrations |
-| EOF signal | event carries `KQ_EV_EOF` flag | recv() returning `b""` |
+| Create | `ep = select.epoll()` | one kernel object, itself an fd |
+| Register an fd | `ep.register(fd, select.EPOLLIN)` | `EPOLL_CTL_ADD`; registering twice raises `FileExistsError` |
+| Change interest | `ep.modify(fd, select.EPOLLIN \| select.EPOLLOUT)` | `EPOLL_CTL_MOD` |
+| Stop watching | `ep.unregister(fd)` | `EPOLL_CTL_DEL` |
+| Wait for events | `ep.poll(timeout=1.0)` | timeout is in **seconds**; returns `[(fd, mask), ...]` |
+| Tear down | `ep.close()` | |
+| EOF from a client | `recv()` returns `b""` | |
 
-> **The conflation bug we already stepped on:** `event_buff.control()` with no
-> arguments works for *epoll* (its "modify" mode) but **crashes on kqueue**, which
-> requires `(changelist, max_events, timeout)`. Also, `kqueue.control()` with
-> `max_events=0` is not a valid "apply changes" call — the registration has to be
-> submitted alongside an actual wait. Lesson: these APIs look similar but their
-> argument shapes differ; pick one, learn it properly, then port.
+Source: [Python `select` docs, epoll objects](https://docs.python.org/3/library/select.html#edge-and-level-trigger-polling-epoll-objects)
+and [`epoll_ctl(2)`](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html).
 
 ### Level-triggered vs edge-triggered (a preview)
 
-Both `kqueue` and default-`epoll` are **level-triggered**: as long as data is
+By default `epoll` is **level-triggered**: as long as data is
 sitting unread on a socket, the notifier keeps reporting it every cycle. If you
 don't drain all data, you'll simply be re-notified next loop — safe and
 beginner-friendly. (Edge-triggered mode notifies you *once* per state change and
@@ -198,7 +191,7 @@ requires draining everything; a later lesson.)
 ```
 [x] Listener creation:  socket -> bind -> listen -> setblocking(False)
 [x] SO_REUSEPORT set
-[ ] Register listener with kqueue/epoll          (Lesson 2)
+[ ] Register listener with epoll                 (Lesson 2)
 [ ] Event loop: wait -> accept -> register client (Lesson 2)
 [ ] recv()/close handling for clients            (Lesson 2)
 [ ] RESP2 protocol parser                        (Lesson 3)
@@ -213,8 +206,8 @@ and `nc` gets *Connection refused* (see §2).
 
 ## 6. Exercises
 
-1. **Prove "a port is only open while a process lives":** run
-   `uv run redis` in one terminal and `lsof -nP -iTCP:3001 -sTCP:LISTEN` in
+1. **Prove "a port is only open while a process lives":** run the server
+   (in Docker on a Mac) in one terminal and `lsof -nP -iTCP:3001 -sTCP:LISTEN` in
    another. Ctrl-C the server and run `lsof` again — the listener is gone.
 2. **Backlog by hand:** temporarily set `listen(1)`, then hammer the port with
    several rapid `nc -zv localhost 3001` connections before any `accept()` runs.
@@ -238,9 +231,9 @@ and `nc` gets *Connection refused* (see §2).
 | accept | pop a completed connection; returns a per-client socket |
 | blocking / non-blocking | sleep until ready / return immediately with `BlockingIOError` |
 | `BlockingIOError` | "would block" — retry later, **not** a failure |
-| readiness / event notifier | OS service that sleeps until fds are ready (`kqueue`, `epoll`) |
+| readiness / event notifier | kernel service that sleeps until fds are ready (`epoll` on Linux) |
 | level-triggered | keep re-reporting readiness until the app handles it |
 | `SO_REUSEPORT` | multiple processes may bind the same port; kernel load-balances |
 
-**Next lesson:** registering the listener with kqueue/epoll and writing the
+**Next lesson:** registering the listener with epoll and writing the
 `wait -> accept -> recv` loop that keeps this process alive.

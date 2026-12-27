@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0005 · Swap: when a memory read becomes a disk read</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0005 · Side-quest from your Mac's stall on 2026-12-25 · ~15 min · Builds on <a href="0003-epoll-registration.html">0003</a></p>
+<h1>Swap: when a memory read becomes a disk read</h1>
+<p class="subtitle">Why your Mac froze with an idle CPU, and why the same thing is one of the worst things that can happen to Redis.</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  You'll read four numbers off your own Mac and say, from evidence, whether it is swapping <em>right now</em>. Then you'll say why one swapped page stalls every Redis client, and name the Linux command that proves it.
+</div>
+
+<h2>1 · What swap is</h2>
+
+<p>Your programs see memory as <a href="../reference/glossary.html#page">pages</a> of 4 KB (<code>vm_stat</code> prints <em>“page size of 4096 bytes”</em>). When RAM runs out, the kernel picks pages nobody has touched lately and writes them to a file on disk, the <a href="../reference/glossary.html#swap">swap</a>, to make room.</p>
+
+<p>Nothing tells the program. Later it reads a variable that lives on one of those pages, and the CPU finds the page isn't in RAM. That's a <a href="../reference/glossary.html#page-fault">page fault</a>. The Redis docs put it exactly (<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/">Redis latency guide, “Latency induced by swapping”</a>):</p>
+
+<blockquote class="note">“…the kernel will stop the Redis process in order to move the page back into the main memory. This is a slow operation involving random I/Os.”</blockquote>
+
+<p>So a line of code that normally takes nanoseconds, such as <code>x = d[key]</code>, now waits for the disk. On an SSD that's tens of microseconds to milliseconds. If thousands of pages are swapped out, the program spends its time stopped, not running.</p>
+
+<h2>2 · Why processes “wait on disk”</h2>
+
+<p>While the page is being read back, the process can't do anything useful, and the kernel doesn't let a signal interrupt it halfway. <code>ps</code> shows this as a special state:</p>
+
+<table>
+  <tr><th>OS</th><th>Letter</th><th>Man page says</th></tr>
+  <tr><td>macOS</td><td><code>U</code></td><td>“Marks a process in uninterruptible wait.” (<code>man ps</code> on your Mac)</td></tr>
+  <tr><td>Linux</td><td><code>D</code></td><td>“uninterruptible sleep (usually I/O)” (<a href="https://man7.org/linux/man-pages/man1/ps.1.html">ps(1)</a>)</td></tr>
+</table>
+
+<p>Compare this with <code>S</code>, an ordinary sleep: a process in <code>S</code> chose to wait (for a keypress, a network packet, an <code>ep.poll()</code>) and can be woken any time. A process in <code>U</code>/<code>D</code> didn't choose anything. The kernel froze it in the middle of an instruction.</p>
+
+<p>Here's your Mac today. The first column is 16 minutes after a boot; the Mac restarted again before the second column, so treat it as “after cleanup and a fresh start”:</p>
+
+<table>
+  <tr><th>Signal</th><th>13:57 (stalling)</th><th>15:42 (after cleanup)</th></tr>
+  <tr><td>Unused RAM (<code>top</code> PhysMem)</td><td>63 MB</td><td>62 MB</td></tr>
+  <tr><td>Swap used (<code>sysctl vm.swapusage</code>)</td><td>1.5 GB</td><td>677 MB</td></tr>
+  <tr><td>New swapouts (<code>vm_stat</code>)</td><td>~700,000 since boot</td><td>0 per second</td></tr>
+  <tr><td>Processes in <code>U</code></td><td>8</td><td>0</td></tr>
+  <tr><td>Free disk</td><td>12 GB (95% full)</td><td>149 GB</td></tr>
+</table>
+
+<p>Look at the first row: unused RAM was about the same at both times. <strong>Full RAM is not the problem.</strong> macOS deliberately fills spare RAM with caches. The problem is <em>pages moving to and from disk while programs need them</em>: the swapouts and the <code>U</code> processes. After the cleanup there was still no spare RAM, but nothing was moving, so nothing was waiting.</p>
+
+<h3>A correction to what I told you earlier</h3>
+<p>Earlier today I read your load average of 143 as “programs waiting on the disk.” That's true <strong>on Linux</strong>, where load average counts tasks in <code>D</code> state too. Brendan Gregg: “Linux load averages track not just runnable tasks, but also tasks in the uninterruptible sleep state.” But he also notes: “On other OSes, load averages are ‘CPU load averages’” (<a href="https://www.brendangregg.com/blog/2017-08-08/linux-load-averages.html">Linux Load Averages: Solving the Mystery</a>). On your Mac, the trustworthy evidence of disk waiting was the swapouts and the eight <code>U</code> processes, not the load number.</p>
+
+<h2>3 · Why this is worse for Redis</h2>
+
+<p>You already know the shape of Redis from <a href="0003-epoll-registration.html">lesson 0003</a>: one thread runs the loop. It calls <code>epoll_wait</code>, handles each ready fd, and goes round again. The docs: “Redis can serve a single request in every given moment” (<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/">latency guide</a>).</p>
+
+<p>Now suppose a <code>GET</code> touches a key whose page was swapped out. The kernel puts the <em>only</em> thread into <code>D</code>. No <code>epoll_wait</code>, no reads, no replies. <strong>Every connected client</strong> waits for that one disk read, including the ones asking for keys that are still in RAM. A multi-threaded server would lose one thread; Redis loses the whole loop. That's the mission sentence “what one slow step costs every client,” made physical.</p>
+
+<p>How to check on a Linux Redis box, both from the Redis latency guide:</p>
+<ul>
+  <li><code>vmstat 1</code>. Watch <code>si</code> (“swapped in from disk”) and <code>so</code> (“swapped to disk”) (<a href="https://man7.org/linux/man-pages/man8/vmstat.8.html">vmstat(8)</a>). The guide: “If you see non zero counts in those two columns then there is swapping activity.” The <code>b</code> column counts processes “blocked waiting for I/O”.</li>
+  <li><code>grep Swap: /proc/$(pidof redis-server)/smaps</code>. Per memory region, how much of Redis itself is on disk. The guide: “If everything is 0 kB, or if there are sporadic 4k entries, everything is perfectly normal.”</li>
+</ul>
+
+<h2>4 · Lab: read your own Mac</h2>
+
+<div class="recall">Before running anything: from section 2, write down which <em>two</em> numbers would prove your Mac is swapping right now, and which number would fool you.</div>
+
+<ol class="steps">
+  <li>Is swapping happening <em>now</em>? Run <code>vm_stat -c 5 1</code>. Ignore the first data row (totals since boot). Each later row is the change in one second. Look at the last two columns, <code>swapins</code> and <code>swapouts</code>.</li>
+  <li>Is anyone stuck? Run <code>ps -Ao state,comm | grep '^U'</code>. No output means no process is in uninterruptible wait.</li>
+  <li>How much has been pushed out so far? Run <code>sysctl vm.swapusage</code>.</li>
+  <li>Make it happen. Open VS Code, Chrome with ten tabs, and anything else heavy, then rerun step 1 in a terminal. Watch the <code>swapouts</code> column climb, and run step 2 again while it does.</li>
+</ol>
+
+<details>
+  <summary>Check your recall answer</summary>
+  <p>Proof: non-zero <code>swapins</code>/<code>swapouts</code> per second, and processes in <code>U</code>. Fooler: low unused RAM, which macOS shows even when nothing is wrong (and, on a Mac, the load average).</p>
+</details>
+
+<p class="note"><span class="os-tag">Linux</span> To see <code>D</code> and <code>si</code>/<code>so</code> on Linux, run <code>colima start</code> first. We deleted the old VM today, so this creates a fresh one, which takes a few minutes and about 2 GB of RAM. Then: <code>docker run --rm python:3.12-slim sh -c "grep -E '^(State|VmSwap)' /proc/self/status; grep -E '^pswp' /proc/vmstat"</code>. <code>pswpin</code>/<code>pswpout</code> are the totals behind vmstat's <code>si</code>/<code>so</code>.</p>
+
+<h2>5 · Check yourself</h2>
+
+<div class="quiz">
+  <div class="q" data-answer="2">
+    <p>1. RAM is full and a process reads a variable whose page was swapped out. What happens to the process?</p>
+    <div class="opts">
+      <button class="opt" data-why="Swapping is how the kernel avoids an out-of-memory kill. The read still succeeds.">It crashed with an out-of-memory error</button>
+      <button class="opt" data-why="The CPU isn't running it at all. It's stopped, not slow.">It ran slower on the CPU</button>
+      <button class="opt" data-why="The kernel stops it, reads the page back from disk, then lets it continue (Redis latency guide).">It stopped until the page returned</button>
+      <button class="opt" data-why="The page comes back exactly as it was written out. Swap is transparent.">It read stale data from disk</button>
+    </div>
+  </div>
+  <div class="q" data-answer="0">
+    <p>2. Which <code>ps</code> state letter marks that waiting process?</p>
+    <div class="opts">
+      <button class="opt" data-why="macOS man ps: U = uninterruptible wait. Linux ps(1): D = uninterruptible sleep (usually I/O).">U on macOS, D on Linux</button>
+      <button class="opt" data-why="Swapped round. On Linux, D is disk wait; macOS uses U.">D on macOS, U on Linux</button>
+      <button class="opt" data-why="S is an ordinary sleep that a signal can interrupt, like waiting in ep.poll().">S on macOS, S on Linux</button>
+      <button class="opt" data-why="R means runnable. A process waiting on disk can't run.">R on macOS, D on Linux</button>
+    </div>
+  </div>
+  <div class="q" data-answer="3">
+    <p>3. Which load average counts tasks blocked in uninterruptible disk wait?</p>
+    <div class="opts">
+      <button class="opt" data-why="Gregg: other OSes use CPU load averages, running and runnable only.">macOS's does, Linux's does not</button>
+      <button class="opt" data-why="Linux counts D-state tasks. That's the whole point of Gregg's article.">Neither counts them at all</button>
+      <button class="opt" data-why="They differ. Linux alone adds D-state tasks.">Both count them in full</button>
+      <button class="opt" data-why="Gregg: Linux tracks runnable tasks plus those in uninterruptible sleep; other OSes count CPU only.">Linux's does, macOS's does not</button>
+    </div>
+  </div>
+  <div class="q" data-answer="1">
+    <p>4. Why does one swapped page hurt Redis more than it hurts a multi-threaded server?</p>
+    <div class="opts">
+      <button class="opt" data-why="Swapped pages come back intact. The data is fine. The cost is time.">Swapped pages corrupt the stored keys</button>
+      <button class="opt" data-why="The single event-loop thread is frozen, so no client gets served until the disk read finishes.">One stalled thread delays every client</button>
+      <button class="opt" data-why="epoll still works. The thread that would call epoll_wait is the one that's stopped.">Swap disables the epoll readiness events</button>
+      <button class="opt" data-why="Swapping keeps Redis alive. It's the OOM killer that kills, and it's a different mechanism.">The kernel kills Redis when swapping</button>
+    </div>
+  </div>
+  <div class="q" data-answer="2">
+    <p>5. On a Linux Redis host, which observation shows swapping happening <em>right now</em>?</p>
+    <div class="opts">
+      <button class="opt" data-why="Linux uses spare RAM as cache, so low free memory alone is normal. Your Mac showed the same at 15:42.">Low free column in vmstat output</button>
+      <button class="opt" data-why="us and sy are CPU time. Swap waiting shows up elsewhere (si/so, b, wa).">High us and sy in vmstat</button>
+      <button class="opt" data-why="Redis latency guide: non-zero si/so means there is swapping activity.">Non-zero si and so in vmstat</button>
+      <button class="opt" data-why="On Linux a high load can come from swapping, but also from CPU work or other I/O. It's a hint, not proof.">Load average above the CPU count</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+
+<h2>Read next</h2>
+<p><strong>Primary source:</strong> the <a href="https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/">Redis latency guide</a>, section “Latency induced by swapping (operating system paging)”. It's 10 minutes, and it's the checklist you'll use at work. Then, if you're curious about load averages, <a href="https://www.brendangregg.com/blog/2017-08-08/linux-load-averages.html">Brendan Gregg's article</a>.</p>
+<p>Quick reference: <a href="../reference/swap-and-disk-wait.html">swap &amp; disk wait cheat sheet</a> · <a href="../reference/glossary.html">glossary</a>.</p>
+
+<footer>
+  Anything unclear, or want to see this happen live? Ask me (your agent) a follow-up: “why does Linux use free RAM for cache?”, “what does Redis's <code>LATENCY DOCTOR</code> show for swap?”, or “quiz me again on lesson 0005 next week”.
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

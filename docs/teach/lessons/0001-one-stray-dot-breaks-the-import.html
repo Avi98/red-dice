@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0001 · One stray dot breaks the whole import</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0001 · Fixes <a href="../../lessons/gaps-and-mistakes.md">G-01</a> · ~15 min · Linux (on a Mac: Docker)</p>
+<h1>One stray dot breaks the whole import</h1>
+<p class="subtitle">Why one unfinished line stops your whole server before any of it runs, and how to write the epoll registration Redis itself relies on.</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  By the end, <code>import redis_event_loop</code> succeeds, and you'll have written the epoll registration yourself and checked it on a real Linux kernel.
+</div>
+
+<p class="note"><span class="os-tag">Linux only</span> epoll is a Linux kernel API: <code>select.epoll</code> doesn't exist on macOS. On your Mac, run the epoll steps in Docker (start it once with <code>colima start</code>). The compile and import checks in section 5 work anywhere.</p>
+
+<h2>1 · The bug</h2>
+
+<figure>
+<pre><span class="dim">    def register(self, server: socket.socket):
+        ...</span>
+<span class="hl">             self.</span></pre>
+<figcaption><code>src/redis_event_loop/core/notifier.py</code> as committed in <code>ec4e939</code>. The epoll registration line was committed unfinished.</figcaption>
+</figure>
+
+<pre>$ python -c "import redis_event_loop.core.notifier"
+  File ".../notifier.py", line 55
+    self.
+         ^
+SyntaxError: invalid syntax</pre>
+
+<p>Nothing in the module runs: not the imports at the top, not <code>init()</code>, nothing. And it isn't only <code>notifier.py</code>. Every module that imports it, such as <code>async_tcp_server.py</code>, fails too.</p>
+
+<h2>2 · Python reads the whole file before running any of it</h2>
+
+<p>Importing a module happens in two phases. First CPython <em>compiles</em> the whole source file to bytecode, and only then <em>executes</em> it from the top. Grammar mistakes are caught in the compile phase, so nothing in the file runs, not even line 1. That's why the standard library can check a file without running it, using <a href="https://docs.python.org/3/library/py_compile.html"><code>py_compile</code></a>. The built-in <a href="https://docs.python.org/3/library/functions.html#compile"><code>compile()</code></a> raises <code>SyntaxError</code> for the same reason.</p>
+
+<p>You can see this in four lines. The branch below can never be taken, and <code>"ran"</code> is never printed:</p>
+
+<pre>import sys
+if sys.platform == "nope":
+    x.                 <span class="dim"># never executed…</span>
+print("ran")           <span class="dim"># …but this never runs either: SyntaxError at compile time</span></pre>
+
+<p>Compare this with a <strong>runtime</strong> error, such as a misspelled method <code>self.poll.registr(...)</code>. That line is valid grammar, so it compiles fine. It only fails with <code>AttributeError</code> when it actually runs.</p>
+
+<table>
+  <tr><th></th><th>Syntax error <code>self.</code></th><th>Runtime error <code>registr(…)</code></th></tr>
+  <tr><td>Found when</td><td>Compiling, before line 1 runs</td><td>Only when that line executes</td></tr>
+  <tr><td>Inside a branch that never runs</td><td>Still breaks the import</td><td>Hides until the branch runs</td></tr>
+  <tr><td>Caught by <code>py_compile</code> / <code>ruff</code></td><td>Yes</td><td>No (a type checker like <code>ty</code> can catch it)</td></tr>
+</table>
+
+<p class="note">Why this matters for the mission: your Mac can't run epoll at all, so the code that ships to Linux is code you never run locally. A syntax error at least fails loudly, everywhere. A runtime bug in epoll code only shows up on Linux. That's why section 5 runs the check in Docker, and why <code>pyproject.toml</code> tells <code>ty</code> and Pylance to type-check as Linux.</p>
+
+<h2>3 · What the line should do</h2>
+
+<div class="recall">Without scrolling down: what does an event loop have to do with the listening socket before waiting for events can report anything about it? Say it out loud, then continue.</div>
+
+<p>The line has to tell the kernel <em>“watch this fd and tell me when it's readable.”</em> For a listening socket, readable means a client is waiting to be accepted. Until you say that, <code>epoll.poll()</code> has nothing to report.</p>
+
+<p>Redis does exactly this in its Linux backend, in <code>aeApiAddEvent</code>:</p>
+
+<figure>
+<pre><span class="dim">/* ae_epoll.c (Linux) */</span>
+if (mask &amp; AE_READABLE) ee.events |= EPOLLIN;
+...
+if (epoll_ctl(state-&gt;epfd, op, fd, &amp;ee) == -1) return -1;</pre>
+<figcaption>Excerpt from <a href="https://github.com/redis/redis/blob/unstable/src/ae_epoll.c">ae_epoll.c</a> (redis/redis, <code>unstable</code>).</figcaption>
+</figure>
+
+<p>Each piece of that C has a Python equivalent:</p>
+
+<table>
+  <tr><th>Idea</th><th>Redis (C)</th><th>Your notifier (Python)</th></tr>
+  <tr><td>“readable”</td><td><code>EPOLLIN</code></td><td><code>select.EPOLLIN</code></td></tr>
+  <tr><td>“start watching”</td><td><code>epoll_ctl(epfd, EPOLL_CTL_ADD, fd, …)</code></td><td>a method on the epoll object; see the <a href="https://docs.python.org/3/library/select.html#edge-and-level-trigger-polling-epoll-objects">epoll docs</a></td></tr>
+  <tr><td>Which fd</td><td>an <code>int</code></td><td>an <code>int</code> too, not the socket object</td></tr>
+  <tr><td>Kernel call underneath</td><td colspan="2"><a href="https://man7.org/linux/man-pages/man2/epoll_ctl.2.html"><code>epoll_ctl(EPOLL_CTL_ADD)</code></a></td></tr>
+</table>
+
+<h2>4 · Check yourself</h2>
+
+<div class="quiz">
+  <div class="q" data-answer="2">
+    <p>1. The <code>self.</code> line sits inside <code>register()</code>, which is never called during import. Why does it still break the import?</p>
+    <div class="opts">
+      <button class="opt" data-why="Methods aren't run at import. The def statement only creates the function object.">Python calls every method on import</button>
+      <button class="opt" data-why="Nothing calls register() during import. The error comes before anything runs.">The class body calls register immediately</button>
+      <button class="opt" data-why="The whole module is compiled to bytecode before line 1 runs, so a grammar error anywhere stops everything.">Python compiles the whole file first</button>
+      <button class="opt" data-why="Annotations play no part here. This is a grammar error found by the compiler.">Type hints force evaluation of methods</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>2. Which mistake, in code that only runs on Linux, would go unnoticed on your Mac until someone runs it on Linux?</p>
+    <div class="opts">
+      <button class="opt" data-why="That's valid grammar, so it compiles everywhere. It only fails (AttributeError) when the line runs.">Misspelled method name on poll</button>
+      <button class="opt" data-why="That's a grammar error: the compiler catches it immediately, on any OS.">Missing colon after the if</button>
+      <button class="opt" data-why="That's a grammar error: the compiler catches it immediately, on any OS.">Unclosed bracket inside register call</button>
+      <button class="opt" data-why="That's today's bug, and it's a grammar error, caught on any OS.">Stray dot ending a line</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>3. What must the registration line ask the kernel to do?</p>
+    <div class="opts">
+      <button class="opt" data-why="Accepting happens later, in the loop, once epoll reports the listener as ready.">Accept the next waiting client now</button>
+      <button class="opt" data-why="That's a property of the socket (server.setblocking(False)), not an epoll request.">Make the listening socket non-blocking now</button>
+      <button class="opt" data-why="That's the job of get_events() (poll), the waiting step, not registration.">Return ready events within one second</button>
+      <button class="opt" data-why="Registration = interest. For a listener, 'readable' means a client is waiting in the accept queue.">Watch the listener fd for readable</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>4. You run <code>check_register.py</code> (section 5) directly on your Mac with <code>python3</code>. What happens?</p>
+    <div class="opts">
+      <button class="opt" data-why="It never gets that far. Notifier.init() fails first.">It prints an empty events list</button>
+      <button class="opt" data-why="macOS's select module has no epoll, so select.epoll() raises: AttributeError: module 'select' has no attribute 'epoll'.">AttributeError: select has no epoll</button>
+      <button class="opt" data-why="The file's grammar is valid now, so it compiles fine. The error comes when it runs.">SyntaxError raised at compile time</button>
+      <button class="opt" data-why="Python doesn't quietly swap backends. Your code asks for epoll by name.">It silently falls back to poll</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+
+<h2>5 · Your task: fix and check G-01</h2>
+
+<ol class="steps">
+  <li><strong>Write the registration line</strong> in <code>Notifier.register</code>: ask <code>self.poll</code> to watch <code>server</code>'s fd for readability. <em>(You did this on 2026-12-16. Check your version against the hints anyway.)</em>
+    <details><summary>Hint 1</summary><p>Which object does the watching? Not <code>select</code>, and not <code>server</code>.</p></details>
+    <details><summary>Hint 2</summary><p>The epoll object has a method named after what you're doing. It takes an fd, not a socket object. Which socket method gives you the fd?</p></details>
+    <details><summary>Hint 3</summary><p><a href="../../lessons/lesson-02-event-driven-accept-loop.md">Lesson 2</a>, §2.1 has this exact call written for a variable called <code>event_buff</code>. Translate it to your names.</p></details>
+  </li>
+
+  <li><strong>Compile-check without running</strong> (works on your Mac too):
+<pre>uv run python -m py_compile src/redis_event_loop/core/notifier.py</pre>
+    No output means the grammar is valid. Also run <code>uv run ruff check src</code>, which reports syntax errors too, and <code>uv run ty check src</code>, which type-checks as Linux and catches typos like <code>registr</code>.</li>
+
+  <li><strong>Import check</strong> (works on your Mac too, because importing doesn't call <code>select.epoll()</code>):
+<pre>uv run python -c "import redis_event_loop.server.async_tcp_server; print('ok')"</pre>
+    Expected: <code>ok</code>.</li>
+
+  <li><strong>Run it on Linux.</strong> Save this as <code>check_register.py</code> at the repo root:
+<pre>import socket
+from redis_event_loop.core.notifier import Notifier
+
+srv = socket.socket()
+srv.bind(("127.0.0.1", 0))
+srv.listen()
+srv.setblocking(False)
+
+n = Notifier()
+n.init()
+n.register(srv)
+
+socket.create_connection(srv.getsockname())
+print("listener fd:", srv.fileno(), "events:", n.get_events())</pre>
+    <p>On your Mac, run it in Docker:</p>
+<pre>docker run --rm -i -v "$PWD/src:/src:ro" -e PYTHONPATH=/src \
+  python:3.12-slim python - &lt; check_register.py</pre>
+    <p>On a Linux machine: <code>uv run python check_register.py</code>.</p>
+    <p>Per the <a href="https://docs.python.org/3/library/select.html#edge-and-level-trigger-polling-epoll-objects">epoll docs</a>, <code>poll()</code> returns <code>(fd, event)</code> pairs. The recorded output (Linux 6.8, 2026-12-12) is <code>listener fd: 3 events: [(3, 1)]</code>, where <code>1</code> is <code>EPOLLIN</code>. An empty list means the line isn't registering for readability.</p>
+  </li>
+
+  <li>Tick G-01 in <a href="../../lessons/gaps-and-mistakes.md">gaps-and-mistakes.md</a> and write one line in your own words: <em>why did a line inside a method that never ran break the import?</em></li>
+</ol>
+
+<h2>6 · Primary source</h2>
+<p>Read <a href="https://github.com/redis/redis/blob/unstable/src/ae_epoll.c"><strong>Redis's <code>ae_epoll.c</code></strong></a> (about 140 lines of C). Find <code>aeApiAddEvent</code> and compare it with the line you wrote. Notice how Redis chooses between <code>EPOLL_CTL_ADD</code> and <code>EPOLL_CTL_MOD</code>. You'll need that idea once clients register for both reading and writing, which is what <a href="0003-epoll-registration.html">Lesson 0003</a> covers.</p>
+<p>Quick reference for this lesson: <a href="../reference/epoll-registration.html">epoll registration cheat sheet</a>.</p>
+
+<footer>
+  <p><strong>Stuck or curious?</strong> Ask your teacher agent anything: “why does epoll take an fd and not a socket?”, “what does EPOLLIN = 1 mean?”, or paste your registration line for review.</p>
+  <p>Mission: understand Redis's event loop for work, by rebuilding it. · Next: <a href="0003-epoll-registration.html">0003 · epoll registration</a>, then G-02 (registering before waiting).</p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

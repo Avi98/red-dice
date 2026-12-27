@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0006 · An EpollDescriptor guards self.poll</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0006 · builds on <a href="0004-data-descriptors-beat-the-instance-dict.html">0004</a> · ~20 min · runs on your Mac, no Docker</p>
+<h1>An <code>EpollDescriptor</code> guards <code>self.poll</code></h1>
+<p class="subtitle">Turn <code>Notifier.poll</code> into a managed attribute that refuses bad values and won't let you silently replace a live epoll.</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  You'll write your own <a href="../reference/glossary.html#data-descriptor">data descriptor</a> in <code>src/redis_event_loop/core/notifier.py</code>, and a checker script will confirm 10 behaviours of it on your Mac.
+</div>
+
+<h2>0 · Recall from lesson 0004</h2>
+<div class="recall">Answer these from memory before you scroll on.
+<ol>
+  <li>Which method does a descriptor need, besides <code>__get__</code>, for it to beat <code>obj.__dict__</code>?</li>
+  <li>When <code>user.name = "x"</code> hits a data descriptor, does anything get written to <code>vars(user)</code>?</li>
+</ol>
+<details><summary>Check</summary><p>1. <code>__set__</code> (or <code>__delete__</code>). 2. No. Only what <code>__set__</code> itself writes ends up there, which is why your <code>DataDescriptor</code> “lost” the value.</p></details>
+</div>
+
+<h2>1 · The contract</h2>
+<p>There's no <code>EpollDescriptor</code> in the repo yet, so here's my proposal for what it should do. It keeps the rest of <code>notifier.py</code> working with the smallest change: the <code>if self.poll is None</code> guards stay meaningful.</p>
+<table>
+  <tr><th>When you write…</th><th>It should…</th></tr>
+  <tr><td><code>Notifier.poll</code> (on the class)</td><td>return the descriptor itself</td></tr>
+  <tr><td><code>n.poll</code> on a fresh notifier</td><td>return <code>None</code></td></tr>
+  <tr><td><code>n.poll = None</code> or <code>n.poll = select.epoll()</code></td><td>store it, per instance</td></tr>
+  <tr><td><code>n.poll = 42</code></td><td>raise <code>TypeError</code></td></tr>
+  <tr><td><code>n.poll = select.epoll()</code> while the old epoll is still open</td><td>raise <code>RuntimeError</code></td></tr>
+</table>
+<p><strong>Why the last rule matters for Redis.</strong> Every <a href="../reference/glossary.html#fd">fd</a> you registered lives inside one <a href="../reference/glossary.html#epoll-instance">epoll instance</a> in the kernel. If you overwrite <code>self.poll</code> with a fresh one, the listener and every client drop off the watch list. The server keeps running, but <code>poll()</code> never reports any of them again. On top of that, the old epoll's own fd leaks. Redis creates its epoll once, in <code>aeApiCreate</code>, and keeps it for the life of the loop (<a href="https://github.com/redis/redis/blob/unstable/src/ae_epoll.c">ae_epoll.c</a>). The descriptor turns that rule into code.</p>
+
+<h2>2 · Two new tools</h2>
+<p><strong>Store the data on the instance, under a private name.</strong> The <a href="https://docs.python.org/3/howto/descriptor.html#managed-attributes">HowTo, “Managed attributes”</a>:</p>
+<blockquote>“The descriptor is assigned to a public attribute in the class dictionary while the actual data is stored as a private attribute in the instance dictionary.”</blockquote>
+<p><strong>Learn that private name from <code>__set_name__</code>.</strong> When the class body runs, Python calls it once per descriptor (<a href="https://docs.python.org/3/howto/descriptor.html#automatic-name-notification">“Automatic name notification”</a>):</p>
+<blockquote>“The <em>owner</em> is the class where the descriptor is used, and the <em>name</em> is the class variable the descriptor was assigned to.”</blockquote>
+
+<h3>Worked example: a validated port</h3>
+<p>This is the same pattern in a different setting. Read it line by line, because your <code>EpollDescriptor</code> has the same shape.</p>
+<pre>class Port:
+    def __set_name__(self, owner, name):
+        self.private = "_" + name            <span class="dim"># "port" -> "_port"</span>
+
+    def __get__(self, instance, owner=None):
+        if instance is None:                 <span class="dim"># Server.port</span>
+            return self
+        return instance.__dict__.get(self.private)
+
+    def __set__(self, instance, value):
+        if not isinstance(value, int):
+            raise TypeError(f"port must be int, got {type(value).__name__}")
+        if not 1 &lt;= value &lt;= 65535:
+            raise ValueError(f"port out of range: {value}")
+<span class="hl">        instance.__dict__[self.private] = value</span>
+
+class Server:
+    port = Port()
+    def __init__(self, port):
+        self.port = port                     <span class="dim"># goes through Port.__set__</span>
+
+a, b = Server(6379), Server(6380)
+print(1, a.port, b.port)
+print(2, vars(a))
+print(3, Server.port)
+a.port = "6379"</pre>
+<details><summary>Output (Python 3.12.8, verified)</summary>
+<pre>1 6379 6380
+2 {'_port': 6379}
+3 &lt;__main__.Port object at 0x…&gt;
+TypeError: port must be int, got str</pre>
+<p>Line 2: the value lives in the <em>instance's</em> dict under <code>_port</code>, so <code>a</code> and <code>b</code> don't share it. Line 3: class access passes <code>instance=None</code> (<a href="https://docs.python.org/3/howto/descriptor.html#invocation-from-a-class">HowTo: “invoked with <code>desc.__get__(None, A)</code>”</a>).</p>
+</details>
+
+<h2>3 · Four traps, all reproduced</h2>
+<table>
+  <tr><th>#</th><th>If you…</th><th>You get…</th></tr>
+  <tr><td>1</td><td>add <code>poll = EpollDescriptor()</code> to <code>NotifierAbc</code> and keep <code>type poll = select.epoll</code></td><td>a crash at import: <code>TypeError: unsupported operand type(s) for |: 'EpollDescriptor' and 'NoneType'</code>. Inside the class body, <code>-&gt; poll | None</code> now finds the descriptor, not the type alias.</td></tr>
+  <tr><td>2</td><td>reject everything that isn't an epoll</td><td>a crash in <code>NotifierAbc.__init__</code>: <code>self.poll = None</code> now goes through <code>__set__</code> too.</td></tr>
+  <tr><td>3</td><td>store the value as <code>self.value</code> on the descriptor</td><td>one value shared by <em>every</em> <code>Notifier</code>. There is only one descriptor object, the one in the class dict.</td></tr>
+  <tr><td>4</td><td>write <code>setattr(instance, "poll", v)</code> or <code>instance.poll</code> inside the descriptor</td><td><code>RecursionError</code>: that line calls your descriptor again. Go through <code>instance.__dict__</code> instead.</td></tr>
+</table>
+
+<h2>4 · Build it</h2>
+<p>Here's the skeleton. Fill in the blanks yourself, using the worked example and the traps.</p>
+<pre>type ____ = select.epoll                     <span class="dim"># trap 1: rename the alias</span>
+
+class EpollDescriptor:
+    def __set_name__(self, owner: type, name: str) -&gt; None:
+        ...
+
+    def __get__(self, instance, owner=None):
+        ...                                  <span class="dim"># class access? fresh instance?</span>
+
+    def __set__(self, instance, value) -&gt; None:
+        ...                                  <span class="dim"># 1. live epoll already there?  2. wrong type?  3. store</span>
+
+class NotifierAbc(ABC):
+    poll = EpollDescriptor()
+    ...</pre>
+<ol class="steps">
+  <li><strong>Run the checker first, and watch it fail.</strong> From the repo root:
+    <pre>uv run python docs/teach/assets/check_epoll_descriptor.py</pre>
+    It reports <code>0 / 1 passed</code>, because <code>Notifier</code> has no class attribute <code>poll</code> yet. On macOS the checker swaps in a fake <code>select.epoll</code>, so you don't need Docker.</li>
+  <li><strong>Write the descriptor</strong> and rerun the checker after each method. Each <code>✗</code> line tells you which part of the contract is broken.
+    <details><summary>Hint: <code>__get__</code></summary><p>Two cases. <code>instance is None</code> → <code>return self</code>. Otherwise, <code>.get()</code> on <code>instance.__dict__</code> returns <code>None</code> when nothing has been stored yet.</p></details>
+    <details><summary>Hint: “is the old epoll still live?”</summary><p><code>select.epoll</code> objects have a <code>.closed</code> attribute (<a href="https://docs.python.org/3/library/select.html#select.epoll.closed">docs</a>). Do this check <em>before</em> you store anything.</p></details>
+    <details><summary>Hint: which <code>None</code> is allowed?</summary><p><code>value is not None and not isinstance(value, select.epoll)</code> → <code>TypeError</code>. Read <code>select.epoll</code> when the check runs; don't bind it at import time.</p></details></li>
+  <li><strong>Done when</strong> it prints <code>10 / 10 passed</code>. Then run <code>uv run ty check src</code> (or pyright) to make sure the annotations still type-check.</li>
+</ol>
+<p class="note"><span class="os-tag">On Linux</span> Optional. Once colima is back up, run the same checker inside the container. It uses the real <code>select.epoll</code> there and should give the same <code>10 / 10</code>.</p>
+<p class="note">This makes <code>notifier.py</code> safer, but the server still won't serve clients. <a href="../../lessons/gaps-and-mistakes.md">G-02 (listener never registered) and G-03 (<code>accept()</code> on a connected socket)</a> are still open in <code>async_tcp_server.py</code>.</p>
+
+<h2>5 · Quiz: retrieval</h2>
+<div class="quiz">
+  <div class="q" data-answer="2">
+    <p>1. Why must the value live in <code>instance.__dict__</code> and not on the descriptor?</p>
+    <div class="opts">
+      <button class="opt" data-why="Speed isn't the issue. Both are plain dict lookups.">Descriptor attributes are slower to read</button>
+      <button class="opt" data-why="Python lets a descriptor hold any attributes it likes, as Port's self.private shows.">Descriptors cannot hold their own attributes</button>
+      <button class="opt" data-why="There is one descriptor in the class dict, so every Notifier would share its value (trap 3).">Every instance shares the one descriptor</button>
+      <button class="opt" data-why="__set_name__ just records a name. It has nothing to do with where values go.">__set_name__ wipes attributes off the descriptor</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>2. <code>__get__</code> runs with <code>instance is None</code>. Which expression triggered it?</p>
+    <div class="opts">
+      <button class="opt" data-why="Class access calls desc.__get__(None, Notifier).">Notifier.poll, read on the class</button>
+      <button class="opt" data-why="Reading through an instance passes that instance, not None.">n.poll, read on an instance</button>
+      <button class="opt" data-why="Assignment calls __set__, not __get__.">n.poll = None, an assignment</button>
+      <button class="opt" data-why="That reads the instance dict directly and skips the descriptor entirely.">vars(n), reading the instance dict</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>3. A live epoll gets silently replaced. What happens to the server?</p>
+    <div class="opts">
+      <button class="opt" data-why="Nothing re-registers fds for you. The new epoll starts with an empty watch list.">Fds move across to the new epoll</button>
+      <button class="opt" data-why="Python doesn't raise anything. That's exactly why the descriptor has to.">Python raises an error on the assignment</button>
+      <button class="opt" data-why="The kernel has no idea which Python attribute an epoll fd was stored in.">The kernel closes the old epoll automatically</button>
+      <button class="opt" data-why="The new epoll watches nothing, so poll() stays empty for the listener and every client.">Registered fds are never reported by poll</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>4. You add <code>poll = EpollDescriptor()</code> but keep <code>type poll = select.epoll</code>. When does it break?</p>
+    <div class="opts">
+      <button class="opt" data-why="It fails earlier than that. The annotations are evaluated while the class body runs.">When init() first creates the epoll</button>
+      <button class="opt" data-why="The -> poll | None annotations evaluate during class creation and find the descriptor instance (trap 1).">When Python imports the notifier module</button>
+      <button class="opt" data-why="Only static type checkers run at that point, and they don't raise TypeError.">When ty checks the source tree</button>
+      <button class="opt" data-why="Long before any events arrive, the module has already failed to import.">When get_events() first returns some events</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+
+<h2>6 · Primary source</h2>
+<p>Read the <a href="https://docs.python.org/3/howto/descriptor.html#managed-attributes"><strong>Descriptor HowTo</strong>, from “Managed attributes” through “Validator class”</a> (about 10 minutes). Its <code>Validator</code> is a grown-up version of your <code>EpollDescriptor</code>. Quick reference: <a href="../reference/attribute-lookup.html#managed-attribute">managed-attribute recipe</a>.</p>
+
+<footer>
+  <p><strong>Stuck or curious?</strong> Paste your descriptor or the checker's output to your teacher agent. Or ask, for example: “should <code>__delete__</code> close the epoll?”, “could <code>__get__</code> create the epoll lazily?”, or “how do I type-annotate <code>__get__</code> with overloads?”</p>
+  <p>Previous: <a href="0004-data-descriptors-beat-the-instance-dict.html">0004 · Data descriptors beat the instance dict</a> · Next: <a href="0007-the-loop-that-keeps-the-server-alive.html">0007 · The loop that keeps the server alive</a> · Related: <a href="0003-epoll-registration.html">0003 · epoll registration</a> · <a href="../reference/glossary.html">Glossary</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

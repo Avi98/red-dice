@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Glossary</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Course glossary · Lessons use these words with exactly these meanings</p>
+<h1>Glossary</h1>
+
+<table>
+  <tr><th>Term</th><th>Meaning</th></tr>
+  <tr id="page"><td>Page</td><td>The unit the kernel moves memory in: 4 KB on Linux x86 and on your Intel Mac.</td></tr>
+  <tr id="swap"><td>Swap</td><td>Disk space where the kernel puts pages that don't fit in RAM. <em>Swapping out</em> = RAM → disk; <em>swapping in</em> = disk → RAM.</td></tr>
+  <tr id="page-fault"><td>Page fault</td><td>A program touches a page that isn't in RAM. The kernel stops the program and fetches the page, from swap if it was swapped out.</td></tr>
+  <tr id="uninterruptible"><td>Uninterruptible wait</td><td>Process state while the kernel finishes I/O for it; signals can't wake it. <code>D</code> on Linux, <code>U</code> on macOS.</td></tr>
+  <tr id="load-average"><td>Load average</td><td>1/5/15-minute average of tasks wanting to run. Linux also counts uninterruptible tasks; macOS counts CPU demand only.</td></tr>
+  <tr id="memory-pressure"><td>Memory pressure</td><td>How hard the kernel has to work to find free pages (compressing, swapping). Full RAM alone isn't pressure.</td></tr>
+  <tr id="fd"><td>fd</td><td>File descriptor: the integer the kernel gives you for an open socket or file. What epoll watches.</td></tr>
+  <tr id="event-loop"><td>Event loop</td><td>One thread that repeatedly waits for ready fds (<code>epoll_wait</code>) and handles them. Redis's is called <code>ae</code>.</td></tr>
+  <tr id="descriptor"><td>Descriptor</td><td>An object in a class dict whose type defines <code>__get__</code>, <code>__set__</code> or <code>__delete__</code>. Python calls those on <code>obj.attr</code> access.</td></tr>
+  <tr id="data-descriptor"><td>Data descriptor</td><td>A descriptor with <code>__set__</code> or <code>__delete__</code>. Wins over <code>obj.__dict__</code>. <code>property</code> is one.</td></tr>
+  <tr id="managed-attribute"><td>Managed attribute</td><td>A public name backed by a descriptor; the value lives in the instance dict under a private name (e.g. <code>_poll</code>).</td></tr>
+  <tr id="epoll-instance"><td>epoll instance</td><td>The kernel object <code>select.epoll()</code> creates: one fd that holds the watch list of registered fds. Replace it and the list is gone.</td></tr>
+  <tr id="level-triggered"><td>Level-triggered</td><td>epoll's default: an fd is reported on <em>every</em> poll while it stays ready (unread data, clients still waiting to be accepted).</td></tr>
+  <tr id="accept-queue"><td>Accept queue</td><td>Connections the kernel has finished the handshake for but your code hasn't <code>accept()</code>ed yet. Its maximum is the <code>listen(backlog)</code>, capped by <code>somaxconn</code>.</td></tr>
+</table>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · epoll registration (Python)</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Event loop · Linux only (macOS: via Docker)</p>
+<h1>epoll registration</h1>
+<p class="subtitle">Three verbs, one mask per fd. Always pass the mask.</p>
+
+<h2>Calls</h2>
+<table>
+  <tr><th>Job</th><th>Call</th><th>Error if misused</th></tr>
+  <tr><td>Create</td><td><code>ep = select.epoll()</code></td><td></td></tr>
+  <tr><td>Start watching (new fd)</td><td><code>ep.register(fd, select.EPOLLIN)</code></td><td><code>FileExistsError</code> (already registered)</td></tr>
+  <tr><td>Change interest</td><td><code>ep.modify(fd, select.EPOLLIN | select.EPOLLOUT)</code>: replaces the whole mask</td><td><code>FileNotFoundError</code> (not registered)</td></tr>
+  <tr><td>Stop watching</td><td><code>ep.unregister(fd)</code>, <strong>before</strong> <code>sock.close()</code></td><td><code>FileNotFoundError</code>; after close: <code>ValueError</code> / <code>EBADF</code></td></tr>
+  <tr><td>Wait up to 1 s</td><td><code>ep.poll(1.0)</code> → <code>[(fd, mask), …]</code></td><td></td></tr>
+  <tr><td>Check without blocking</td><td><code>ep.poll(0)</code></td><td></td></tr>
+  <tr><td>Wait forever</td><td><code>ep.poll()</code></td><td></td></tr>
+</table>
+
+<h2>Mask bits</h2>
+<table>
+  <tr><th>Bit</th><th>Value</th><th>Register it?</th></tr>
+  <tr><td><code>EPOLLIN</code></td><td>1</td><td>Yes: readable / client waiting to be accepted</td></tr>
+  <tr><td><code>EPOLLOUT</code></td><td>4</td><td>Only while you have data to send (an idle socket is always writable)</td></tr>
+  <tr><td><code>EPOLLRDHUP</code></td><td>8192</td><td>Optional: peer closed / half-closed</td></tr>
+  <tr><td><code>EPOLLERR</code> / <code>EPOLLHUP</code></td><td>8 / 16</td><td>Never: always reported</td></tr>
+  <tr><td><code>EPOLLET</code> / <code>EPOLLONESHOT</code></td><td>flags</td><td>Change <em>how</em> it reports (default: level-triggered)</td></tr>
+</table>
+<p>Decode with <code>&amp;</code>: <code>8193 &amp; EPOLLRDHUP</code> → hang-up; <code>5</code> = readable + writable.</p>
+
+<h2>Gotchas</h2>
+<ul>
+  <li>Leaving out the mask → it includes <code>EPOLLOUT</code> → an idle client fires on every poll.</li>
+  <li>Read + write come back as <strong>one</strong> tuple per fd.</li>
+  <li>No pending-connection or byte counts: only readiness bits.</li>
+  <li>Hang-up looks like readable; <code>recv()</code> returns <code>b''</code>.</li>
+  <li>Keep your own <code>{fd: mask}</code> table to choose register vs modify vs unregister, as Redis does.</li>
+</ul>
+
+<h2>Python ↔ syscall ↔ Redis</h2>
+<table>
+  <tr><th>Python</th><th><code>epoll_ctl</code> op</th><th>In <code>ae_epoll.c</code></th></tr>
+  <tr><td><code>register</code></td><td><code>EPOLL_CTL_ADD</code></td><td><code>aeApiAddEvent</code>, fd had no mask</td></tr>
+  <tr><td><code>modify</code></td><td><code>EPOLL_CTL_MOD</code></td><td><code>aeApiAddEvent</code> (merge) / <code>aeApiDelEvent</code> (some bits left)</td></tr>
+  <tr><td><code>unregister</code></td><td><code>EPOLL_CTL_DEL</code></td><td><code>aeApiDelEvent</code>, no bits left</td></tr>
+  <tr><td><code>poll</code></td><td><code>epoll_wait</code></td><td><code>aeApiPoll</code>: ERR/HUP become readable + writable</td></tr>
+</table>
+
+<p class="note">Sources: <a href="https://docs.python.org/3/library/select.html#edge-and-level-trigger-polling-epoll-objects">Python select: epoll</a> · <a href="https://man7.org/linux/man-pages/man2/epoll_ctl.2.html">epoll_ctl(2)</a> · <a href="https://github.com/redis/redis/blob/unstable/src/ae_epoll.c">ae_epoll.c</a>. Behaviour confirmed on Linux 6.8 / Python 3.12, 2026-12-12.</p>
+
+<footer>Introduced in <a href="../lessons/0003-epoll-registration.html">Lesson 0003</a>.</footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0007 · The loop that keeps the server alive</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0007 · Fixes <a href="../../lessons/gaps-and-mistakes.md">G-21</a> · builds on <a href="0003-epoll-registration.html">0003</a> · ~25 min · Linux (on a Mac: Docker)</p>
+<h1>The loop that keeps the server alive</h1>
+<p class="subtitle">Your <code>ep_lap.py</code> lab is the event loop unrolled by hand. Roll it back up, and <code>start()</code> stops returning.</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  Your server stays up in Docker and <code>accept()</code>s every client. A checker on your Mac shows <code>4 / 4 passed</code>.
+</div>
+
+<h2>0 · Recall from lesson 0003</h2>
+<div class="recall">Answer these from memory, then check.
+<ol>
+  <li>What does <code>ep.poll(1.0)</code> return when nothing is ready, and how long does it take?</li>
+  <li>Two clients are waiting to be accepted. How many <code>(fd, mask)</code> tuples does <code>poll</code> return for the listener?</li>
+</ol>
+<details><summary>Check</summary><p>1. <code>[]</code>, after about 1 second. 2. <strong>One.</strong> Readiness is reported per fd, not per client.</p></details>
+</div>
+
+<h2>1 · G-21, as Docker shows it</h2>
+<p>I built your current code (<code>Epoll()</code> → <code>ep.register(...)</code>, and nothing after it) and ran it with <code>docker-compose up --build -d</code>:</p>
+<pre>$ docker-compose ps
+STATUS
+Restarting (0) 2 seconds ago
+
+$ docker-compose logs
+redis-event-loop-1  | Hello from redis-event-loop!
+redis-event-loop-1  | Hello from redis-event-loop!
+redis-event-loop-1  | Hello from redis-event-loop!
+<span class="dim">… once per restart</span>
+
+$ nc localhost 3001     <span class="dim"># → Connection refused</span></pre>
+<p>Here's how to read that:</p>
+<ul>
+  <li><strong><code>(0)</code></strong> is the exit code. Exit code 0 means nothing crashed: <code>start()</code> simply reached its last line, so <code>main()</code> returned.</li>
+  <li>When the process ends, the kernel closes every fd it held, including the listener and the epoll.</li>
+  <li><code>docker-compose.yml</code> says <code>restart: unless-stopped</code>, so Docker starts it again. The banner repeats and the port is never open for long.</li>
+</ul>
+<p>Registering told the kernel <em>what</em> to watch. Nothing ever asks it <em>what happened</em>.</p>
+
+<h2>2 · What your lab shows: the loop, one turn at a time</h2>
+<p><code>src/lab/ep_lap.py</code> is the lab from <a href="0003-epoll-registration.html#lab">lesson 0003</a>. I ran it again today (Linux 6.8, Python 3.12.16) and it printed exactly the output recorded there. Each numbered <code>print</code> is one turn of an event loop, done by hand. Read it as a list of decisions your loop has to make:</p>
+<table>
+  <tr><th>Lab line</th><th>What happened</th><th>What it means for your loop</th></tr>
+  <tr><td><strong>1</strong> <code>[]</code></td><td><code>poll</code> found nothing ready</td><td>An empty list is normal. Go round again. A 1 s timeout just means the loop wakes up once a second.</td></tr>
+  <tr><td><strong>2</strong> <code>[(4, 1)]</code></td><td>Two clients waiting, <strong>one</strong> tuple: fd 4 (the listener), mask 1 = <code>EPOLLIN</code></td><td>Unpack <code>fd, mask</code>. Compare <code>fd</code> with <code>server.fileno()</code>. One event can mean <em>many</em> waiting clients.</td></tr>
+  <tr><td><strong>3</strong> <code>FileExistsError</code></td><td>Registered the same fd twice</td><td>Register the listener <strong>once, before</strong> the loop. Never inside it.</td></tr>
+  <tr><td><strong>5</strong> <code>[1] [1]</code></td><td>Unread data reported on every poll</td><td>epoll is <a href="../reference/glossary.html#level-triggered">level-triggered</a>. Whatever you don't handle this turn, you're told about again next turn.</td></tr>
+  <tr><td>4a, 6, 7</td><td>An idle socket is always writable; hang-up = readable + <code>b''</code>; unregister once, before <code>close</code></td><td>These matter for <em>client</em> sockets, which come in Lesson 3. Not needed for G-21.</td></tr>
+</table>
+
+<p>I ran two more experiments on Linux, both directly about the listener:</p>
+<pre>a: [(4, 1)]                         <span class="dim"># 2 clients waiting</span>
+b after 1 accept: [(4, 1)]          <span class="dim"># 1 still waiting → reported again (level-triggered)</span>
+c after 2 accepts: [] waited 1.0s   <span class="dim"># queue empty → poll sleeps for the full timeout</span>
+d: BlockingIOError [Errno 11] Resource temporarily unavailable   <span class="dim"># accept() on an empty, non-blocking listener</span></pre>
+<p>So you have two correct ways to accept:</p>
+<ul>
+  <li><strong>One <code>accept()</code> per event.</strong> Level-triggering reports the listener again on the next turn while anyone is still waiting (line <em>b</em>).</li>
+  <li><strong>Keep calling <code>accept()</code> until it raises <code>BlockingIOError</code>.</strong> That error isn't a failure; it means the accept queue is empty (line <em>d</em>).</li>
+</ul>
+
+<h2>3 · The shape, as Redis writes it</h2>
+<p>Redis's whole server sits inside this <code>while</code> loop (<a href="https://github.com/redis/redis/blob/unstable/src/ae.c">ae.c</a>):</p>
+<pre>void aeMain(aeEventLoop *eventLoop) {
+    eventLoop-&gt;stop = 0;
+<span class="hl">    while (!eventLoop-&gt;stop) {</span>
+        aeProcessEvents(eventLoop, AE_ALL_EVENTS|
+                                   AE_CALL_BEFORE_SLEEP|
+                                   AE_CALL_AFTER_SLEEP);
+    }
+}</pre>
+<p><code>aeProcessEvents</code> calls <code>aeApiPoll</code>, which is <code>epoll_wait</code>: the same call as your <code>ep.poll</code>. It then runs the handler for each fd that's ready. The listener's handler accepts in a loop, and stops when the kernel says “would block” (<a href="https://github.com/redis/redis/blob/unstable/src/socket.c">socket.c</a>, <code>connSocketAcceptHandler</code>):</p>
+<pre>int max = server.max_new_conns_per_cycle;
+while(max--) {
+    cfd = anetTcpAccept(server.neterr, fd, cip, sizeof(cip), &amp;cport);
+    if (cfd == ANET_ERR) {
+        ...
+<span class="hl">        if (errno != EWOULDBLOCK)</span>
+            serverLog(LL_WARNING, "Accepting client connection: %s", server.neterr);
+        return;
+    }
+    ...
+}</pre>
+<p>Note the <code>max</code>: Redis caps how many it accepts per turn, so a flood of new connections can't starve the clients already connected. That's the <a href="../reference/glossary.html#event-loop">single thread</a> again: time spent accepting is time not spent serving.</p>
+
+<p>Your loop, in words:</p>
+<pre>create epoll → register listener (once)
+forever:
+    events = wait up to 1 s
+    for each (fd, mask) in events:
+        if fd is the listener:
+            accept until "would block"      <span class="dim"># or: accept once</span>
+            for now: log the client, close it</pre>
+
+<h2>4 · Quiz: retrieval</h2>
+<div class="quiz">
+  <div class="q" data-answer="1">
+    <p>1. <code>docker-compose ps</code> shows <code>Restarting (0)</code>. What does the <code>0</code> tell you?</p>
+    <div class="opts">
+      <button class="opt" data-why="A crash exits non-zero, and you'd see a traceback in the logs.">The server crashed with an exception</button>
+      <button class="opt" data-why="Exit code 0 means start() returned and main() ended normally.">The process finished without any error</button>
+      <button class="opt" data-why="The restart count is a separate field. The number in brackets is the exit code.">Docker has restarted it zero times</button>
+      <button class="opt" data-why="Port 3001 is mapped fine. The process just isn't alive to listen.">The port mapping failed to bind</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>2. Three clients are waiting. Your loop calls <code>accept()</code> once per event. What happens?</p>
+    <div class="opts">
+      <button class="opt" data-why="The kernel keeps them in the accept queue until someone calls accept().">Two clients are dropped by kernel</button>
+      <button class="opt" data-why="Nothing raises. There are clients waiting, so accept() succeeds.">accept() raises BlockingIOError right away, unhandled</button>
+      <button class="opt" data-why="poll doesn't wait. The listener is still ready, so it returns at once.">Next poll sleeps the full timeout</button>
+      <button class="opt" data-why="Level-triggered: the listener is reported again until the queue is empty (lab b).">Next poll reports the listener again</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>3. Where does <code>ep.register(server.fileno(), EPOLLIN)</code> belong?</p>
+    <div class="opts">
+      <button class="opt" data-why="Register once, then wait in the loop.">Once, before the loop starts running</button>
+      <button class="opt" data-why="The second time round, that raises FileExistsError (lab line 3).">Inside the loop, before each poll</button>
+      <button class="opt" data-why="By then it's too late: you'd never get the event that leads to accepting.">After the first accept() call succeeds</button>
+      <button class="opt" data-why="The listener's own events are what tell you to accept, so it must be registered.">Nowhere, because poll watches all sockets</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>4. Clients connect, but the checker says the accept queue is 3. What's wrong?</p>
+    <div class="opts">
+      <button class="opt" data-why="If the loop weren't running, the container would be restarting and connect would be refused.">The process exits too early</button>
+      <button class="opt" data-why="Then you'd get FileExistsError at registration, not a full queue.">The listener got registered twice</button>
+      <button class="opt" data-why="The kernel finished the handshakes, but your code never called accept() for the listener's fd.">The loop never accepts them</button>
+      <button class="opt" data-why="The timeout only changes how often you wake up, not whether you accept.">The poll timeout is low</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+
+<h2>5 · Build it</h2>
+<ol class="steps">
+  <li><strong>Watch it fail first.</strong> From the repo root, with colima running:
+<pre>docker-compose up --build -d
+python3 docs/teach/assets/check_accept_loop.py</pre>
+    You'll see <code>✗ container stays up (status=restarting …)</code>.</li>
+  <li><strong>Give your wrapper a wait method.</strong> <code>Epoll</code> can register and modify, but it can't wait.
+    <details><summary>Hint</summary><p>It passes straight through to <code>self._notify.poll(...)</code> and returns the list of <code>(fd, mask)</code> pairs. The timeout is in <strong>seconds</strong>. Add the return type so <code>ty</code> can check the server's unpacking.</p></details></li>
+  <li><strong>Add the loop in <code>start()</code></strong>, after the register line. Follow the plan in words from section 3.
+    <details><summary>Hint: which fd?</summary><p>Keep <code>server.fileno()</code> in a variable, and compare each event's <code>fd</code> with it.</p></details>
+    <details><summary>Hint: draining</summary><p><code>try</code>/<code>except BlockingIOError: break</code> inside an inner <code>while True</code>. Remember G-03: only the <em>listener</em> accepts. <code>accept()</code> returns a new connected socket. Log its address and close it, for now.</p></details>
+    <details><summary>Hint: you can't see your logs</summary><p>Python buffers stdout when it isn't a terminal. Use your <code>RLogger</code>, or <code>print(..., flush=True)</code>.</p></details></li>
+  <li><strong>Rebuild and check:</strong>
+<pre>docker-compose up --build -d
+python3 docs/teach/assets/check_accept_loop.py
+docker-compose logs --tail=5
+docker-compose down</pre>
+    You're done when it prints <code>4 / 4 passed</code>. The checker reads the listener's accept queue from <code>/proc/net/tcp</code> inside the container, because a successful <code>connect</code> alone proves nothing: the kernel completes the handshake even if your code never calls <code>accept()</code>.</li>
+</ol>
+<p class="note"><span class="os-tag">On your Mac</span> When you're finished for the day, run <code>colima stop</code> to give back its 2 GB of RAM.</p>
+
+<h2>6 · Primary source</h2>
+<p>Read redis.io's <a href="https://redis.io/docs/latest/operate/oss_and_stack/reference/internals/internals-rediseventlib/"><strong>Event library internals</strong></a> (about 10 minutes). It walks through <code>aeMain</code> → <code>aeProcessEvents</code> → <code>aeApiPoll</code>, the loop you just built. Then skim <code>aeMain</code> in <a href="https://github.com/redis/redis/blob/unstable/src/ae.c">ae.c</a>. Quick reference: <a href="../reference/event-loop.html">event loop sheet</a>.</p>
+
+<footer>
+  <p><strong>Stuck or curious?</strong> Paste your loop or the checker's output to your teacher agent. Or ask, for example: “why does Redis cap accepts per turn?”, “what should the loop do with the client socket instead of closing it?” (that's Lesson 3), or “how do I stop the loop cleanly on Ctrl-C?”</p>
+  <p>Previous: <a href="0006-epoll-descriptor-guards-the-poll.html">0006 · An EpollDescriptor guards self.poll</a> · Related: <a href="0003-epoll-registration.html">0003 · epoll registration</a> · <a href="../reference/glossary.html">Glossary</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

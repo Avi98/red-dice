@@ -27,7 +27,7 @@ poked, and rewritten without fighting C toolchains:
 
 - How a TCP server accepts connections (`socket`, `bind`, `listen`, `accept`)
 - Why non-blocking sockets + an event loop beat one-thread-per-connection
-- What `kqueue` (macOS/BSD) and `epoll` (Linux) actually do
+- What Linux's `epoll` actually does
 - How Redis serves thousands of clients on a single thread
 
 ## Getting started
@@ -44,7 +44,7 @@ uv run redis
 
 ## Current status
 
-- [x] Async TCP server skeleton (kqueue-based, macOS)
+- [x] Async TCP server skeleton (epoll-based, Linux)
 - [ ] Connection accept loop
 - [ ] RESP2 protocol parser
 - [ ] Command dispatch (GET / SET / DEL ...)

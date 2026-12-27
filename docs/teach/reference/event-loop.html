@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · The event loop (epoll)</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Linux epoll · Lesson <a href="../lessons/0007-the-loop-that-keeps-the-server-alive.html">0007</a></p>
+<h1>The event loop</h1>
+<p class="subtitle">Create → register once → wait forever → handle each ready fd.</p>
+
+<h2>Shape</h2>
+<pre>create epoll
+register listener, EPOLLIN            <span class="dim"># once, before the loop</span>
+forever:                              <span class="dim"># Redis: aeMain → while (!stop)</span>
+    events = poll(1.0)                <span class="dim"># seconds; [] is normal</span>
+    for fd, mask in events:
+        if fd == listener fd:
+            accept until BlockingIOError   <span class="dim"># or once: level-triggered re-reports</span></pre>
+
+<h2>Facts (verified on Linux 6.8, Python 3.12)</h2>
+<table>
+  <tr><th>Situation</th><th>Result</th></tr>
+  <tr><td>Nothing ready, <code>poll(1.0)</code></td><td><code>[]</code> after 1.0 s</td></tr>
+  <tr><td>2 clients waiting</td><td><strong>one</strong> tuple <code>(listener_fd, 1)</code></td></tr>
+  <tr><td>Accepted 1 of 2</td><td>listener reported again</td></tr>
+  <tr><td><code>accept()</code> on empty non-blocking listener</td><td><code>BlockingIOError [Errno 11]</code>: queue empty, not a failure</td></tr>
+  <tr><td>Register listener twice</td><td><code>FileExistsError [Errno 17]</code></td></tr>
+</table>
+
+<h2>Failure signatures</h2>
+<table>
+  <tr><th>You see…</th><th>Meaning</th></tr>
+  <tr><td><code>Restarting (0)</code>, banner repeats, <code>Connection refused</code></td><td><code>start()</code> returned: no loop (G-21)</td></tr>
+  <tr><td>Connect works, accept queue &gt; 0 in <code>/proc/net/tcp</code></td><td>Loop runs but never accepts the listener's fd</td></tr>
+  <tr><td>No log lines in <code>docker-compose logs</code></td><td>stdout buffered: use a logger or <code>flush=True</code></td></tr>
+</table>
+
+<p class="note">Check: <code>docker-compose up --build -d &amp;&amp; python3 docs/teach/assets/check_accept_loop.py</code> · Sources: <a href="https://github.com/redis/redis/blob/unstable/src/ae.c">ae.c <code>aeMain</code></a> · <a href="https://github.com/redis/redis/blob/unstable/src/socket.c">socket.c <code>connSocketAcceptHandler</code></a> · <a href="https://docs.python.org/3/library/select.html#select.epoll.poll">select.epoll.poll</a></p>
+
+</main>
+</body>
+</html>

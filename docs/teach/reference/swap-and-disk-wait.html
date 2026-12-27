@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Swap &amp; disk wait</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Operating system memory · From <a href="../lessons/0005-swap-and-disk-wait.html">lesson 0005</a></p>
+<h1>Swap &amp; disk wait</h1>
+<p class="subtitle">Full RAM is normal. Pages <em>moving</em> to and from disk while programs need them is the problem.</p>
+
+<h2>Is it swapping right now?</h2>
+<table>
+  <tr><th>Question</th><th>Linux</th><th>macOS</th></tr>
+  <tr><td>Pages moving per second</td><td><code>vmstat 1</code> → <code>si</code>, <code>so</code> non-zero</td><td><code>vm_stat -c 5 1</code> → rows after the first, <code>swapins</code>/<code>swapouts</code></td></tr>
+  <tr><td>Processes stuck on I/O</td><td><code>vmstat 1</code> → <code>b</code>; <code>ps</code> state <code>D</code></td><td><code>ps -Ao state,comm | grep '^U'</code></td></tr>
+  <tr><td>Swap used so far</td><td><code>free -h</code>; <code>grep pswp /proc/vmstat</code></td><td><code>sysctl vm.swapusage</code></td></tr>
+  <tr><td>Is <em>Redis</em> swapped?</td><td><code>grep Swap: /proc/$(pidof redis-server)/smaps</code> (0 kB / sporadic 4 kB = fine)</td><td>n/a (Redis runs on Linux)</td></tr>
+  <tr><td>Overall pressure</td><td><code>cat /proc/pressure/memory</code></td><td><code>memory_pressure</code></td></tr>
+</table>
+
+<h2>Process states</h2>
+<table>
+  <tr><th>Linux</th><th>macOS</th><th>Meaning</th></tr>
+  <tr><td><code>R</code></td><td><code>R</code></td><td>Running or runnable</td></tr>
+  <tr><td><code>S</code></td><td><code>S</code> / <code>I</code></td><td>Sleeping by choice, interruptible (e.g. in <code>epoll_wait</code>)</td></tr>
+  <tr><td><code>D</code></td><td><code>U</code></td><td>Uninterruptible wait, usually disk I/O such as a swap-in</td></tr>
+</table>
+
+<h2>Load average</h2>
+<ul>
+  <li><strong>Linux:</strong> running + runnable + <code>D</code>-state tasks. High load with an idle CPU points to I/O.</li>
+  <li><strong>macOS and other OSes:</strong> CPU only (running + runnable). Don't read it as disk waiting.</li>
+</ul>
+
+<h2>Why Redis cares</h2>
+<p>One event-loop thread. A page fault on a swapped page puts it in <code>D</code>, so <strong>every client waits</strong> for one disk read. Fix the cause: give Redis enough RAM, set <code>maxmemory</code> below physical RAM, and don't co-host memory-hungry processes.</p>
+
+<p class="note">Sources: <a href="https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/">Redis latency guide</a> · <a href="https://man7.org/linux/man-pages/man8/vmstat.8.html">vmstat(8)</a> · <a href="https://man7.org/linux/man-pages/man1/ps.1.html">ps(1)</a> · <code>man ps</code> (macOS) · <a href="https://www.brendangregg.com/blog/2017-08-08/linux-load-averages.html">Gregg, Linux load averages</a></p>
+
+</main>
+</body>
+</html>
