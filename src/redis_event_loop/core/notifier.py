@@ -1,55 +1,25 @@
 import select
-import socket
-from abc import ABC
-
-type poll = select.epoll | select.kqueue  # type:ignore
 
 
-class NotifierAbc(ABC):
+class Epoll:
     def __init__(self) -> None:
-        self.poll: poll | None = None  # type:ignore
-
-    def register(
-        self,
-    ) -> poll:
-        pass
-
-    def get_events(
-        self,
-    ) -> list[tuple[int, int]]:  # type:ignore
-        pass
+        self._notify = select.epoll()
 
     @property
-    def notifier(
+    def notify(
         self,
-    ):
-        return self.poll
+    ) -> select.epoll:
+        return self._notify
 
+    def register(self, fd: int, event_type: int) -> None:
+        if self._notify is not None:
+            self._notify.register(fd=fd, eventmask=event_type)
 
-class Notifier(NotifierAbc):
-    def init(
+    def modify(self, fd: int, event_type: int) -> None:
+        self._notify.modify(fd, event_type)
+
+    def wait(
         self,
-    ) -> None:
-        if hasattr(select, "epoll"):
-            self.poll = select.epoll()  # type:ignore
-        elif hasattr(select, "kqueue"):
-            self.poll = select.kqueue()  # type:ignore
-
-    def get_events(
-        self,
+        timeout: float,
     ) -> list[tuple[int, int]]:
-        if self.poll is not None and hasattr(self.poll, "poll"):
-            return self.poll.poll(timeout=1.0)  # type:ignore
-
-        return self.poll.control(None, 64, None)  # type:ignore
-
-    def register(self, server: socket.socket):
-        if hasattr(select, "kqueue"):
-            listern_event =select.kevent(
-                server.fileno(), filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD
-            )
-            if self.poll is not None:
-                self.poll.control([listern_event],0)
-
-        elif hasattr(select, 'epoll'):
-             self.
+        return self._notify.poll(timeout=timeout)

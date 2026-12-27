@@ -1,6 +1,7 @@
+import select
 import socket
 
-from redis_event_loop.core.notifier import Notifier
+from redis_event_loop.core.notifier import Epoll
 from redis_event_loop.r_logger import RLogger
 
 logging = RLogger("ASYNC_TCP_SERVER")
@@ -19,22 +20,23 @@ class AsyncTcpServer:
         server.bind((host, port))
         server.listen(MAX_ACTIVE_CONNECTION)
 
-        notify = Notifier()
-        notify.init()
+        ep = Epoll()
+        ep.register(server.fileno(), select.EPOLLIN)
 
-        notify_poll = notify.notifier
-
+        connections: dict[int, socket.socket] = {}
         while True:
-            events = notify.get_events()
+            events = ep.wait(1.0)
 
-            for file_no, event in events:
-                if file_no == server.fileno():
-                    client_socket, addr = server.accept()
-                    server.setblocking(False)
-
-                    client_fd = client_socket.fileno()
-                    conn, _ = client_socket.accept()
-
+            for fd, event in events:
+                if fd == server.fileno():
+                    conn, addr = server.accept()
                     conn.setblocking(False)
-                    print("accepting connection:", conn.getpeername())
-                    conn.close()
+                    ep.register(conn.fileno(), select.EPOLLIN)
+                    connections[conn.fileno()] = conn
+
+                elif event and select.EPOLLIN:
+                    conn = connections[fd]
+                    data = conn.recv(4905)
+
+                    if data is not None:
+                        conn.sendall(data)

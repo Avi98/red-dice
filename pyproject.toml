@@ -37,3 +37,10 @@ possibly-unresolved-reference = "error"
 [[tool.ty.overrides]]
 include = ["src/legacy/**"]
 rules = { missing-attribute = "ignore", invalid-assignment = "ignore" }
+
+# Linux-only project: type-check as if running on Linux, even on macOS.
+[tool.pyright]
+pythonPlatform = "Linux"
+
+[tool.ty.environment]
+python-platform = "linux"
