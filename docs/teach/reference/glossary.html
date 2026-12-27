@@ -28,6 +28,9 @@
   <tr id="epoll-instance"><td>epoll instance</td><td>The kernel object <code>select.epoll()</code> creates: one fd that holds the watch list of registered fds. Replace it and the list is gone.</td></tr>
   <tr id="level-triggered"><td>Level-triggered</td><td>epoll's default: an fd is reported on <em>every</em> poll while it stays ready (unread data, clients still waiting to be accepted).</td></tr>
   <tr id="accept-queue"><td>Accept queue</td><td>Connections the kernel has finished the handshake for but your code hasn't <code>accept()</code>ed yet. Its maximum is the <code>listen(backlog)</code>, capped by <code>somaxconn</code>.</td></tr>
+  <tr id="fin"><td>FIN (hang-up)</td><td>The orderly TCP close a peer sends on <code>close()</code>. Your side sees “readable”, and <code>recv</code> returns <code>b''</code>.</td></tr>
+  <tr id="rst"><td>RST (reset)</td><td>An abortive TCP close (crash, <code>SO_LINGER</code> 0, data sent to a closed socket). <code>recv</code>/<code>send</code> raise <code>ConnectionResetError</code>.</td></tr>
+  <tr id="client-cleanup"><td>Client cleanup</td><td>unregister → close → forget, done once per client, for every way it can end.</td></tr>
 </table>
 
 </main>

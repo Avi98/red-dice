@@ -24,6 +24,13 @@
 - [man7: `vmstat(8)`](https://man7.org/linux/man-pages/man8/vmstat.8.html) and [`ps(1)`](https://man7.org/linux/man-pages/man1/ps.1.html)
   Use for: si/so/b/wa column meanings; D/R/S state codes. macOS `U` state: `man ps` locally (FreeBSD's page doesn't list U).
 
+- [Python Socket Programming HOWTO](https://docs.python.org/3/howto/sockets.html#using-a-socket)
+  Short, official. Use for: "recv returns 0 bytes = peer closed", disconnecting, when sockets die. Lesson 0008's primary source.
+- [man7: `epoll(7)`](https://man7.org/linux/man-pages/man7/epoll.7.html)
+  Use for: the Q&A section (Q6: closing an fd vs removing it from the interest list; level- vs edge-triggered).
+- [Redis source: `src/networking.c`](https://github.com/redis/redis/blob/unstable/src/networking.c) and [`src/socket.c`](https://github.com/redis/redis/blob/unstable/src/socket.c)
+  Use for: `readQueryFromClient` (nread 0 / -1 → `freeClientAsync`), `connSocketClose` (delete event, then close), `connSocketAcceptHandler`.
+
 ## Wisdom (Communities)
 
 - [Redis community hub](https://redis.io/community/): the official forums and Discord. Use for: internals and ops questions.

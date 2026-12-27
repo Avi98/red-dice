@@ -23,3 +23,22 @@ class Epoll:
         timeout: float,
     ) -> list[tuple[int, int]]:
         return self._notify.poll(timeout=timeout)
+
+    def unregister(self, fd: int) -> None:
+        try:
+            self._notify.unregister(fd)
+        except ConnectionError as e:
+            raise Exception(f"got connection error for {fd=}", e)
+        except ValueError:
+            raise Exception(f"got Value error for {fd=}")
+        except Exception:
+            raise Exception(f"failed to close {fd=}")
+
+    def close(self, fd: int) -> None:
+        try:
+            self._notify.unregister(fd)
+            self._notify.close()
+
+            del self._notify
+        except Exception as e:
+            raise e

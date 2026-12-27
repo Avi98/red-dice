@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0008 · Every client ends: clean it up once</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0008 · Fixes <a href="../../lessons/gaps-and-mistakes.md">G-29, G-30</a> (and G-31) · builds on <a href="0003-epoll-registration.html">0003</a>, <a href="0007-the-loop-that-keeps-the-server-alive.html">0007</a> · ~25 min · checker runs on your Mac</p>
+<h1>Every client ends: clean it up once</h1>
+<p class="subtitle">A client can leave in three ways. All three lead to one cleanup, and none of them may take the loop down.</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  Your echo server survives clients that hang up, reset, or disappear in the middle of a reply. The checker prints <code>6 / 6 passed</code>, on your Mac, in about five seconds.
+</div>
+
+<h2>0 · Recall, mixed</h2>
+<div class="recall">Answer from memory, then check.
+<ol>
+  <li>What do <code>16 and 1</code> and <code>16 &amp; 1</code> evaluate to?</li>
+  <li>In lesson 0003's lab, line 6, what did <code>recv</code> return after the client closed?</li>
+  <li>epoll is level-triggered. What happens to a ready fd you don't deal with?</li>
+</ol>
+<details><summary>Check</summary><p>1. <code>1</code> and <code>0</code>. <code>and</code> returns an operand, while <code>&amp;</code> tests a bit. That's G-31: your <code>event and select.EPOLLIN</code> is true for every event. 2. <code>b''</code>. 3. It's reported again on the next poll, and the one after that, forever.</p></details>
+</div>
+
+<h2>1 · What your code does now</h2>
+<p>Put answers 2 and 3 together and you have G-29:</p>
+<ol>
+  <li>A client hangs up, so <code>recv</code> returns <code>b''</code>.</li>
+  <li>Your check <code>data is not None</code> passes, because <code>b''</code> isn't <code>None</code>, and <code>sendall(b'')</code> does nothing.</li>
+  <li>The fd is still registered, and it's still “readable”.</li>
+  <li>So the next <code>wait()</code> returns it immediately, and the next, and the next.</li>
+</ol>
+<p>On Linux I left a hung-up socket registered and counted what epoll did: <strong>613,081 events in one second</strong>, all for a client that had already left. One CPU core is gone, and that fd will never be closed.</p>
+<p>G-30 is worse. A client that resets makes <code>recv</code> raise, nothing catches it, and <code>start()</code> dies, taking <em>every</em> client with it. That's the mission's question exactly: with one thread, what does one bad client cost the others? Here, everything.</p>
+
+<h2>2 · Three ways a client ends</h2>
+<p>I recorded each of these on Linux 6.8 with Python 3.12:</p>
+<table>
+  <tr><th>The client…</th><th>epoll reports</th><th>Your call</th><th>What you get</th></tr>
+  <tr><td><strong>Hangs up</strong> (<code>close()</code>, sends FIN)</td><td><code>EPOLLIN</code> (1)</td><td><code>recv</code></td><td><code>b''</code></td></tr>
+  <tr><td><strong>Resets</strong> (crashes or aborts, sends RST)</td><td><code>EPOLLIN|EPOLLERR|EPOLLHUP</code> (25)</td><td><code>recv</code></td><td><code>ConnectionResetError [Errno 104]</code>, then <code>b''</code></td></tr>
+  <tr><td><strong>Goes away while you reply</strong></td><td>(nothing yet)</td><td><code>sendall</code></td><td><code>ConnectionResetError</code> or <code>BrokenPipeError</code></td></tr>
+</table>
+<p>The Python <a href="https://docs.python.org/3/howto/sockets.html#using-a-socket">Socket Programming HOWTO</a> puts the first row this way: “When a <code>recv</code> returns 0 bytes, it means the other side has closed (or is in the process of closing) the connection.”</p>
+<p>The other two rows raise exceptions with the same parent: <code>ConnectionResetError</code> and <code>BrokenPipeError</code> are both subclasses of <code>ConnectionError</code> (<a href="https://docs.python.org/3/library/exceptions.html#os-exceptions">exception hierarchy</a>).</p>
+<p class="note"><strong>Not an ending:</strong> <code>BlockingIOError</code> from <code>recv</code> only means “nothing to read right now”. It's an <code>OSError</code> but <em>not</em> a <code>ConnectionError</code>. If you write <code>except OSError</code>, you'd disconnect healthy clients. Redis makes the same distinction. On a failed read it checks whether the connection is still connected, and if so it keeps the client (shown below).</p>
+
+<h2>3 · One cleanup, in this order</h2>
+<p>All three endings lead to the same three steps:</p>
+<pre>1. unregister the fd from epoll     <span class="dim"># stop the kernel reporting it</span>
+2. close the socket                 <span class="dim"># give the fd back</span>
+3. forget it                        <span class="dim"># remove it from your connections dict</span></pre>
+<p><strong>Why unregister first?</strong> Lesson 0003's lab line 7 showed that once a socket is closed, you can't unregister it any more. I checked again on Linux: <code>close()</code> followed by <code>unregister(saved_fd)</code> raises <code>OSError [Errno 9] Bad file descriptor</code>.</p>
+<p>The kernel <em>does</em> drop a closed fd from the watch list, but with a catch. The <a href="https://man7.org/linux/man-pages/man7/epoll.7.html">epoll(7)</a> man page (Q6) says a file descriptor “is removed from an interest list only after all the file descriptors referring to the underlying open file description have been closed.” Unregistering explicitly doesn't depend on that.</p>
+<p>Redis's own connection close (<a href="https://github.com/redis/redis/blob/unstable/src/socket.c">socket.c</a>) uses exactly this order:</p>
+<pre>static void connSocketClose(connection *conn) {
+    if (conn-&gt;fd != -1) {
+<span class="hl">        if (conn-&gt;el) aeDeleteFileEvent(conn-&gt;el, conn-&gt;fd, AE_READABLE | AE_WRITABLE);
+        close(conn-&gt;fd);</span>
+        conn-&gt;fd = -1;
+    }</pre>
+<p>And its read path (<a href="https://github.com/redis/redis/blob/unstable/src/networking.c">networking.c</a>, <code>readQueryFromClient</code>) covers the first two rows of the table:</p>
+<pre>nread = clientConnRead(c, c-&gt;querybuf+qblen, readlen, &amp;network_read);
+if (nread == -1) {
+    if (connGetState(conn) == CONN_STATE_CONNECTED) {
+        goto done;                                   <span class="dim"># like BlockingIOError: keep the client</span>
+    } else {
+        c-&gt;read_error = CLIENT_READ_CONN_DISCONNECTED;
+        freeClientAsync(c);                          <span class="dim"># like a reset</span>
+        goto done;
+    }
+} else if (nread == 0) {
+<span class="hl">    c-&gt;read_error = CLIENT_READ_CONN_CLOSED;
+    freeClientAsync(c);</span>                              <span class="dim"># hang-up: recv returned 0 bytes</span>
+    goto done;
+}</pre>
+<p>The rule behind all of this: <strong>no error caused by one client may escape the loop.</strong> It's caught, that client is cleaned up, and the loop carries on with everyone else.</p>
+
+<h2>4 · Quiz: retrieval</h2>
+<div class="quiz">
+  <div class="q" data-answer="2">
+    <p>1. A hung-up client stays registered. Why does your loop start spinning?</p>
+    <div class="opts">
+      <button class="opt" data-why="epoll never re-sends anything on its own. It just reports readiness again.">epoll keeps resending the client's last bytes</button>
+      <button class="opt" data-why="The timeout only matters when nothing is ready. Here something always is.">The wait timeout drops to zero seconds</button>
+      <button class="opt" data-why="End-of-file stays 'readable', and level-triggered epoll reports it on every wait.">EOF stays readable, so it's always reported</button>
+      <button class="opt" data-why="One hang-up doesn't create a second connection.">The kernel opens a fresh client connection</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>2. Which <code>except</code> clause catches “this client is gone” without dropping healthy clients?</p>
+    <div class="opts">
+      <button class="opt" data-why="It covers ConnectionResetError and BrokenPipeError, but not BlockingIOError."><code>except ConnectionError</code>, around recv and send</button>
+      <button class="opt" data-why="BlockingIOError is an OSError too, so a healthy client with nothing to read would be dropped."><code>except OSError</code>, around recv and send</button>
+      <button class="opt" data-why="That's the one exception that does NOT mean the client has gone."><code>except BlockingIOError</code>, around recv and send</button>
+      <button class="opt" data-why="That also hides your own bugs, such as a KeyError, and drops the client for them."><code>except Exception</code>, around recv and send</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>3. In which order do the cleanup steps go?</p>
+    <div class="opts">
+      <button class="opt" data-why="After close(), unregister fails with EBADF (or ValueError from fileno() == -1).">close, then unregister, then forget it</button>
+      <button class="opt" data-why="Forgetting first loses the socket object you still need to close.">forget it, then close, then unregister</button>
+      <button class="opt" data-why="Closing first means unregister fails afterwards.">close, then forget it, then unregister</button>
+      <button class="opt" data-why="The kernel stops watching, the fd is released, and your dict no longer points at a dead socket.">unregister, then close, then forget it</button>
+    </div>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>4. A client sends “x”, then vanishes before your echo goes out. Where does it fail?</p>
+    <div class="opts">
+      <button class="opt" data-why="The data arrived, so recv returns b'x'. The trouble comes next.">recv raises ConnectionResetError before reading data</button>
+      <button class="opt" data-why="The peer is gone by the time you reply, so sendall raises. Cleanup has to cover the send path too.">sendall raises because the peer left</button>
+      <button class="opt" data-why="register only runs once, at accept. Nothing is registered here.">epoll register raises for this client</button>
+      <button class="opt" data-why="The listener is fine. Only this one client's socket is affected.">accept raises for the next client</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+
+<h2>5 · Build it</h2>
+<ol class="steps">
+  <li><strong>Watch it fail first.</strong> From the repo root:
+<pre>uv run python docs/teach/assets/check_client_lifecycle.py</pre>
+    Today it prints <code>1 / 6 passed</code>: the 52,344 <code>wait()</code>s per second is G-29, and the server dying on a reset is G-30. On your Mac the checker stands in <code>select.poll</code> for epoll. It's level-triggered too, with the same mask values; only the errno numbers differ (reset is 54 on macOS, 104 on Linux).</li>
+  <li><strong>Give the wrapper an <code>unregister</code>.</strong> <code>Epoll</code> has register, modify and wait, but no way to stop watching an fd.</li>
+  <li><strong>Write the cleanup once</strong>, as a small helper (a method or a nested function) that does the three steps in order.
+    <details><summary>Hint</summary><p>It needs the fd, the epoll wrapper and your <code>connections</code> dict. Pop the socket out of the dict, then unregister, then close.</p></details></li>
+  <li><strong>Send every ending there.</strong> There are three paths: <code>recv</code> returns <code>b''</code>, <code>recv</code> raises, or <code>sendall</code> raises.
+    <details><summary>Hint: the falsy check</summary><p><code>if not data:</code> catches <code>b''</code>. <code>None</code> never happens.</p></details>
+    <details><summary>Hint: which exceptions</summary><p>Catch <code>ConnectionError</code> around both calls. If you catch <code>BlockingIOError</code> at all, just skip this turn and keep the client.</p></details></li>
+  <li><strong>Fix G-31 while you're in that line:</strong> test bits with <code>&amp;</code>. An <code>EPOLLERR</code> or <code>EPOLLHUP</code> on its own (8 or 16) should also end up in the same <code>recv</code> → cleanup path.</li>
+  <li><strong>Rerun the checker.</strong> You're done when it prints <code>6 / 6 passed</code>. Then <code>uv run ty check src</code>.</li>
+</ol>
+<p class="note"><span class="os-tag">On Linux</span> Optional. Confirm it on real epoll: start <code>colima start</code>, run <code>docker-compose up --build -d</code> and <code>python3 docs/teach/assets/check_accept_loop.py</code>, then connect and quit <code>nc localhost 3001</code> a few times while <code>docker stats</code> is running. CPU should stay near 0%.</p>
+<p class="note"><strong>Not yet:</strong> <code>sendall</code> on a non-blocking socket can still raise <code>BlockingIOError</code> when a client doesn't read its replies (G-32). Don't treat that as the client leaving. Output buffers come next.</p>
+
+<h2>6 · Primary source</h2>
+<p>Read the Python <a href="https://docs.python.org/3/howto/sockets.html#using-a-socket"><strong>Socket Programming HOWTO</strong></a>: “Using a Socket”, “Disconnecting” and “When Sockets Die” (about 10 minutes). It's short, and it's where “0 bytes means closed” comes from. Then look at <code>connSocketClose</code> in Redis's <a href="https://github.com/redis/redis/blob/unstable/src/socket.c">socket.c</a>. Quick reference: <a href="../reference/client-lifecycle.html">client lifecycle sheet</a>.</p>
+
+<footer>
+  <p><strong>Stuck or curious?</strong> Paste your handler or the checker's output to your teacher agent. Or ask, for example: “why does Redis free clients <em>asynchronously</em>?”, “should I register <code>EPOLLRDHUP</code>?”, or “what does Redis do with a client that never reads its replies?” (that's G-32, coming next).</p>
+  <p>Previous: <a href="0007-the-loop-that-keeps-the-server-alive.html">0007 · The loop that keeps the server alive</a> · Related: <a href="0003-epoll-registration.html">0003 · epoll registration</a> · <a href="../reference/glossary.html">Glossary</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

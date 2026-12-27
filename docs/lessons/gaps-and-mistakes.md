@@ -160,19 +160,21 @@ Note: lesson 0006's checker expects `Notifier.poll`. After this rewrite it can't
 
 Run on macOS against the real server code with `select.poll` behind the epoll API (same masks, same level-triggered semantics). Errno numbers below are macOS; on Linux they're 104 (`ECONNRESET`) and 11 (`EAGAIN`).
 
-- [ ] **G-29 · Hang-up never handled → 100% CPU spin + fd leak**
+- [ ] **G-29 · Hang-up never handled → 100% CPU spin + fd leak** — *Mostly 2026-12-28 (3rd): hang-up now closes the socket and the loop goes idle (checker 3/6). Missing: unregister before close (relies on epoll(7) Q6 auto-removal), forget from `connections`, dead `data is not None` send. Earlier (2nd): `len(data) == 0` → unregister → close, in the right order. Still missing step 3 (forget: `connections` keeps the dead socket), line 42 still sends `b''`, and reset (G-30) isn't routed here. Blocked by G-33.*
   - **Where:** `async_tcp_server.py:41`
   - **Bug:** `recv()` never returns `None`. On hang-up it returns `b''`, so `data is not None` is always true and the closed client stays registered. EOF stays "readable", so level-triggered epoll reports it on every poll. Measured: idle loop 1 `wait()`/s; after one client closes, **140,700 `wait()`/s**. The fd is never unregistered or closed.
   - **Gap:** Lesson 0003 lab line 6: hang-up = `EPOLLIN` + `recv` → `b''`. Level-triggered (lab line 5) means "unhandled = reported again, forever".
   - **Hint:** What's the falsy value `recv` returns, and what three things must happen to that client (0003 lab line 7: in which order)?
+  - **Lesson:** [0008 · Every client ends: clean it up once](../teach/lessons/0008-every-client-ends-clean-up-once.html). Check: `uv run python docs/teach/assets/check_client_lifecycle.py`.
 
 - [ ] **G-30 · One client's reset kills the whole server**
   - **Where:** `async_tcp_server.py:39`
   - **Bug:** A client that closes with RST makes `recv` raise `ConnectionResetError`. Nothing catches it, so `start()` dies, along with every other client.
   - **Gap:** The single-threaded loop's contract: *no* per-client error may escape the loop. This is the mission's "what one bad step costs every client".
   - **Hint:** Which exceptions belong to *this client*, and what's the same cleanup as G-29?
+  - **Lesson:** [0008 · Every client ends: clean it up once](../teach/lessons/0008-every-client-ends-clean-up-once.html). Check: `uv run python docs/teach/assets/check_client_lifecycle.py`.
 
-- [ ] **G-31 · `and` instead of `&` on the mask**
+- [x] **G-31 · `and` instead of `&` on the mask** — *Fixed 2026-12-28: `event & select.EPOLLIN`. Optional: add `EPOLLERR | EPOLLHUP` like Redis's aeApiPoll.*
   - **Where:** `async_tcp_server.py:37`
   - **Bug:** `event and select.EPOLLIN` returns `EPOLLIN` (truthy) for *any* non-zero event, e.g. `16` (`EPOLLHUP`) or `4` (`EPOLLOUT`). The test never fails.
   - **Gap:** Masks are bit sets: test a bit with `&` (lesson 0003: "test bits with `&`, never `==`"; and never `and`).
@@ -188,16 +190,48 @@ Run on macOS against the real server code with `select.poll` behind the epoll AP
 
 ---
 
+## Review 4 — 2026-12-28 — `unregister` + outer `try`
+
+- [ ] **G-33 · `Epoll.unregister` closes the whole epoll** — *Core fixed 2026-12-28 (4th): `unregister` no longer closes; new `close()` does. Still open: every error re-raised as a plain `Exception`.*
+  - **Where:** `notifier.py:27-32`
+  - **Bug:** `self._notify.close()` closes the *epoll instance*, not the client. After the first client leaves, the kernel watches nothing: the next `wait()` raises `ValueError: I/O operation on closed epoll object`. The `except Exception: raise Exception(...)` then replaces the real error type with a plain `Exception`, so callers can't catch `ConnectionError`/`ValueError` specifically.
+  - **Gap:** One epoll for the server's lifetime (lesson 0006 §1); `unregister` = `EPOLL_CTL_DEL` for *one* fd. Closing the *client socket* is the caller's step 2.
+  - **Hint:** What should `unregister` do: one syscall, or two? Which object owns closing the client socket? And where *does* closing the epoll belong?
+  - **Re-review 2026-12-28 (3rd):** still in `notifier.py`. The hang-up path stopped calling `unregister` (works around it, kernel auto-removes the closed fd), but the `else:` branch still calls it and would close the epoll. Earlier: First hang-up → `unregister` closes epoll → next `wait()` raises `ValueError` → outer `except` calls `unregister(listener)` → `ValueError` again → re-raised as `Exception: failed to close fd=3`, which escapes `start()`. Checker: 1 / 6.
+
+- [ ] **G-34 · `try/except Exception` around the whole loop turns one client's error into a quiet shutdown**
+  - **Where:** `async_tcp_server.py:27, 46-48`
+  - **Bug:** A reset client makes `recv` raise `ConnectionResetError`. It's caught *outside* the `while`, so the loop ends, the listener is closed, and `start()` returns normally. Checker: "start() returned without raising". In Docker that's `Restarting (0)` again (G-21), with no log line saying why.
+  - **Gap:** Lesson 0008 §3: no per-client error may escape the loop. Catch *per client*, inside the `for`; catch `ConnectionError`, not `Exception`. Shutdown cleanup (unregister listener, close epoll, close listener) is right, but it belongs in `finally`.
+  - **Hint:** Draw where each exception should stop: around one client's `recv`/`sendall`, or around the server?
+
+---
+
+## Review 5 — 2026-12-28 — new `Epoll.close()`
+
+- [x] **G-35 · Syntax error: `def close(self, fd:int)` has no `:`** — *Fixed 2026-12-28 (colon + `-> None`).* (`notifier.py:36`). Nothing imports, so the server can't start. Same family as G-01. **Hint:** `uv run ty check src` or `python -m py_compile` before saving the review request.
+- [ ] **G-36 · Wrapper error handling hides the real error**
+  - **Where:** `notifier.py:28-35, 37-43`
+  - **Bug:** `unregister` turns every failure into `Exception("failed to close fd=…")`, with a message about closing in a method that doesn't close. `except ConnectionError` can't fire, because `epoll.unregister` raises `FileNotFoundError` (not registered), `ValueError` (fd -1 or epoll closed) or `OSError EBADF` (fd already closed). `close()`'s `except Exception as e: raise e` does nothing.
+  - **Gap:** Catch only what you can *handle* there. A wrapper that can't recover should let the original exception through, with its type, so the caller's `except` can choose.
+  - **Hint:** What would `unregister` look like with no `try` at all?
+- [ ] **G-37 · `close(fd)` mixes two jobs**
+  - **Where:** `notifier.py:36-41`
+  - **Bug:** It unregisters the listener and *then* closes the epoll, inside one `try`. If the unregister fails, the epoll is never closed. Unregistering first is unnecessary anyway: closing the epoll drops its whole watch list. `del self._notify` makes any later `.notify` or `wait()` raise `AttributeError` instead of the clear `ValueError: I/O operation on closed epoll object`.
+  - **Hint:** What's the smallest `close()` that can't fail half-way? Does it need an `fd` argument at all?
+
+---
+
 ## Recurring themes (update as patterns repeat)
 
 | Theme | Seen in | Count |
 |---|---|---|
 | Listening vs connected socket | G-03 | 1 |
 | Abstraction leaks backend details | G-04, G-05, G-08 | 3 |
-| Commit without running | G-01 | 1 |
+| Commit without running | G-01, G-35 | 2 |
 | Guard hides failure (`if x is not None` skips silently) | G-06, G-20 | 2 |
 | Never registered / never waits | G-02, G-20, G-21 | 3 |
 | Caller reaches past the abstraction | G-26 | 1 |
 | Descriptor reads/writes its own public name | G-27 | 1 |
-| One client's failure escapes the loop | G-30, G-32 | 2 |
+| One client's failure escapes the loop | G-30, G-32, G-34 | 3 |
 | Level-triggered: unhandled readiness repeats forever | G-29 | 1 |

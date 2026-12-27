@@ -24,19 +24,27 @@ class AsyncTcpServer:
         ep.register(server.fileno(), select.EPOLLIN)
 
         connections: dict[int, socket.socket] = {}
-        while True:
-            events = ep.wait(1.0)
+        try:
+            while True:
+                events = ep.wait(1.0)
 
-            for fd, event in events:
-                if fd == server.fileno():
-                    conn, addr = server.accept()
-                    conn.setblocking(False)
-                    ep.register(conn.fileno(), select.EPOLLIN)
-                    connections[conn.fileno()] = conn
+                for fd, event in events:
+                    if fd == server.fileno():
+                        conn, addr = server.accept()
+                        conn.setblocking(False)
+                        ep.register(conn.fileno(), select.EPOLLIN)
+                        connections[conn.fileno()] = conn
 
-                elif event and select.EPOLLIN:
-                    conn = connections[fd]
-                    data = conn.recv(4905)
+                    elif event & select.EPOLLIN:
+                        conn = connections[fd]
+                        data = conn.recv(4905)
 
-                    if data is not None:
-                        conn.sendall(data)
+                        if data is not None:
+                            conn.sendall(data)
+                        if len(data) == 0:
+                            conn.close()
+                    else:
+                        ep.unregister(fd)
+        except Exception:
+            ep.close(fd=server.fileno())
+            server.close()

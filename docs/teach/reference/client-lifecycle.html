@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Client lifecycle</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Linux epoll · Lesson <a href="../lessons/0008-every-client-ends-clean-up-once.html">0008</a></p>
+<h1>Client lifecycle</h1>
+<p class="subtitle">accept → register → read/echo … → <strong>unregister → close → forget</strong>.</p>
+
+<h2>How a client ends (Linux 6.8, Python 3.12, verified)</h2>
+<table>
+  <tr><th>Client</th><th>epoll mask</th><th>Your call → result</th><th>Action</th></tr>
+  <tr><td>hangs up (FIN)</td><td>1 <code>IN</code></td><td><code>recv</code> → <code>b''</code></td><td>clean up</td></tr>
+  <tr><td>resets (RST)</td><td>25 <code>IN|ERR|HUP</code></td><td><code>recv</code> → <code>ConnectionResetError</code> (104)</td><td>clean up</td></tr>
+  <tr><td>gone during reply</td><td>—</td><td><code>sendall</code> → <code>ConnectionResetError</code> / <code>BrokenPipeError</code></td><td>clean up</td></tr>
+  <tr><td>nothing to read yet</td><td>—</td><td><code>recv</code> → <code>BlockingIOError</code></td><td><strong>keep</strong>, try next turn</td></tr>
+</table>
+
+<h2>Exceptions</h2>
+<pre>OSError
+├── BlockingIOError          <span class="dim"># not an ending</span>
+└── ConnectionError          <span class="dim"># catch this one</span>
+    ├── ConnectionResetError
+    └── BrokenPipeError</pre>
+
+<h2>Cleanup order</h2>
+<table>
+  <tr><th>#</th><th>Step</th><th>If you skip / reorder</th></tr>
+  <tr><td>1</td><td><code>ep.unregister(fd)</code></td><td>Skip → (while open) level-triggered spin: 613,081 events/s measured</td></tr>
+  <tr><td>2</td><td><code>sock.close()</code></td><td>Skip → fd leak. Close before 1 → <code>unregister</code> raises <code>EBADF</code></td></tr>
+  <tr><td>3</td><td><code>del connections[fd]</code></td><td>Skip → dict holds dead sockets; fd numbers get reused by new clients</td></tr>
+</table>
+
+<h2>Masks: test with <code>&amp;</code></h2>
+<pre>16 and 1   →  1    <span class="dim"># wrong: returns an operand</span>
+16 &amp; 1     →  0    <span class="dim"># right: tests the bit</span></pre>
+
+<p class="note">Check: <code>uv run python docs/teach/assets/check_client_lifecycle.py</code> (macOS, poll stand-in) · Sources: <a href="https://docs.python.org/3/howto/sockets.html#using-a-socket">Socket HOWTO</a> · <a href="https://man7.org/linux/man-pages/man7/epoll.7.html">epoll(7) Q6</a> · <a href="https://github.com/redis/redis/blob/unstable/src/socket.c">socket.c connSocketClose</a> · <a href="https://github.com/redis/redis/blob/unstable/src/networking.c">networking.c readQueryFromClient</a></p>
+
+</main>
+</body>
+</html>
