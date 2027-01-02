@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · RESP2</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Wire protocol · Lesson <a href="../lessons/0009-one-frame-in-one-value-out.html">0009</a></p>
+<h1>RESP2</h1>
+<p class="subtitle">The first byte is the type. <code>\r\n</code> ends each part. Lengths count bytes.</p>
+
+<h2>Types</h2>
+<table>
+  <tr><th>Byte</th><th>Type</th><th>Layout</th><th>Python value</th></tr>
+  <tr><td><code>+</code></td><td>simple string</td><td><code>+text\r\n</code></td><td><code>str</code></td></tr>
+  <tr><td><code>-</code></td><td>error</td><td><code>-ERR text\r\n</code></td><td><code>RespError</code>, returned</td></tr>
+  <tr><td><code>:</code></td><td>integer (signed 64-bit)</td><td><code>:[+|-]digits\r\n</code></td><td><code>int</code></td></tr>
+  <tr><td><code>$</code></td><td>bulk string</td><td><code>$len\r\ndata\r\n</code></td><td><code>bytes</code></td></tr>
+  <tr><td><code>*</code></td><td>array</td><td><code>*count\r\n</code> then count frames</td><td><code>list</code></td></tr>
+  <tr><td></td><td>null</td><td><code>$-1\r\n</code> or <code>*-1\r\n</code></td><td><code>None</code></td></tr>
+</table>
+<p>Clients send an <strong>array of bulk strings</strong>: <code>GET k</code> is <code>*2\r\n$3\r\nGET\r\n$1\r\nk\r\n</code>. Servers reply with any type.</p>
+
+<h2>Outcomes</h2>
+<table>
+  <tr><th>Input</th><th>Signal</th><th>Caller</th></tr>
+  <tr><td>whole frame</td><td><code>(value, consumed)</code></td><td>use it; the next frame starts at <code>consumed</code></td></tr>
+  <tr><td>start of a valid frame</td><td><code>Incomplete</code></td><td>keep the bytes, back to <code>wait()</code></td></tr>
+  <tr><td>can never be valid</td><td><code>ProtocolError</code></td><td>error reply, close this client</td></tr>
+</table>
+
+<h2>Shape of the decoder</h2>
+<pre>reader(data, pos)  →  (value, next_pos)
+READERS: type byte →  reader
+array reader       →  calls the entry point once per element</pre>
+
+<h2>Traps</h2>
+<table>
+  <tr><th>Wrong</th><th>Why</th><th>Right</th></tr>
+  <tr><td><code>data[0] == "+"</code></td><td>int vs str, always False</td><td><code>data[pos:pos+1] == b"+"</code></td></tr>
+  <tr><td><code>str(data)</code></td><td>gives <code>"b'OK'"</code></td><td><code>data.decode()</code></td></tr>
+  <tr><td>search for <code>\r\n</code> in bulk data</td><td>data may contain it</td><td>take exactly <code>len</code> bytes</td></tr>
+  <tr><td><code>data[pos:pos+n]</code> unchecked</td><td>short slices don't raise</td><td>need <code>pos + n + 2 &lt;= len(data)</code></td></tr>
+  <tr><td><code>int(raw)</code> unchecked</td><td>accepts <code>1_0</code> and spaces</td><td>optional sign, then digits only</td></tr>
+  <tr><td>testing only <code>+OK</code></td><td>1 + 2n = n + 3 at n = 2</td><td>test other lengths, and every prefix</td></tr>
+</table>
+
+<p class="note">Check: <code>uv run python docs/teach/assets/check_resp_decoder.py</code> · Sources: <a href="https://redis.io/docs/latest/develop/reference/protocol-spec/">RESP spec</a> · <a href="https://github.com/redis/redis/blob/7.2/src/networking.c">networking.c processMultibulkBuffer</a> (7.2) · <a href="https://github.com/redis/redis-py/blob/master/redis/_parsers/resp2.py">redis-py resp2.py</a></p>
+
+</main>
+</body>
+</html>

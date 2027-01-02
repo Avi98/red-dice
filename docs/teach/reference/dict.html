@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · dict</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Python · Lesson <a href="../lessons/0011-a-dict-is-a-tiny-redis.html">0011</a></p>
+<h1>dict</h1>
+<p class="subtitle">Pairs of key and value. Keys are unique and hashable. Values can be anything.</p>
+
+<h2>Operations</h2>
+<table>
+  <tr><th>Write</th><th>Does</th><th>If the key is missing</th></tr>
+  <tr><td><code>d[k]</code></td><td>read</td><td><code>KeyError</code></td></tr>
+  <tr><td><code>d.get(k)</code></td><td>read</td><td><code>None</code></td></tr>
+  <tr><td><code>d.get(k, x)</code></td><td>read</td><td><code>x</code></td></tr>
+  <tr><td><code>k in d</code></td><td>is the key there?</td><td><code>False</code></td></tr>
+  <tr><td><code>d[k] = v</code></td><td>add or replace</td><td>adds it</td></tr>
+  <tr><td><code>d.setdefault(k, v)</code></td><td>read</td><td>adds <code>v</code> and returns it</td></tr>
+  <tr><td><code>del d[k]</code></td><td>remove</td><td><code>KeyError</code></td></tr>
+  <tr><td><code>d.pop(k)</code></td><td>remove, return the value</td><td><code>KeyError</code></td></tr>
+  <tr><td><code>d.pop(k, None)</code></td><td>remove, return the value</td><td><code>None</code></td></tr>
+  <tr><td><code>d.update(other)</code></td><td>add or replace many; returns <code>None</code></td><td>adds them</td></tr>
+  <tr><td><code>d.clear()</code></td><td>remove everything</td><td></td></tr>
+  <tr><td><code>len(d)</code></td><td>number of pairs</td><td></td></tr>
+</table>
+
+<h2>Looping</h2>
+<pre>for k in d:                <span class="dim"># keys, in the order they were added</span>
+for v in d.values():
+for k, v in d.items():
+for k in list(d):          <span class="dim"># safe if the loop adds or removes keys</span></pre>
+
+<h2>Key types</h2>
+<table>
+  <tr><th>Hashable</th><th>Not hashable (<code>TypeError</code>)</th></tr>
+  <tr><td><code>bytes str int float bool None</code></td><td><code>bytearray list dict set</code></td></tr>
+  <tr><td><code>tuple</code>, if everything in it is hashable; <code>frozenset</code></td><td><code>tuple</code> with a list inside</td></tr>
+</table>
+
+<h2>Traps</h2>
+<table>
+  <tr><th>Wrong</th><th>Why</th><th>Right</th></tr>
+  <tr><td><code>d["k"]</code> when keys are bytes</td><td><code>"k" != b"k"</code></td><td><code>d[b"k"]</code></td></tr>
+  <tr><td><code>if d.get(k):</code></td><td><code>b""</code> and <code>0</code> count as false</td><td><code>if k in d:</code></td></tr>
+  <tr><td><code>value in d</code></td><td>checks keys</td><td><code>value in d.values()</code></td></tr>
+  <tr><td><code>1</code>, <code>1.0</code> and <code>True</code> as keys</td><td>all equal, so one key</td><td>stick to one type</td></tr>
+  <tr><td>removing keys while looping</td><td><code>RuntimeError</code></td><td>loop over <code>list(d)</code></td></tr>
+</table>
+
+<p class="note">Sources: Python <a href="https://docs.python.org/3/library/stdtypes.html#typesmapping">mapping types</a>, <a href="https://docs.python.org/3/tutorial/datastructures.html#dictionaries">tutorial</a>, <a href="https://docs.python.org/3/glossary.html#term-hashable">hashable</a> · See also <a href="bytes.html">bytes</a></p>
+
+</main>
+</body>
+</html>

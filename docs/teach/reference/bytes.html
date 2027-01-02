@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · bytes</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Python · Lesson <a href="../lessons/0009-one-frame-in-one-value-out.html">0009</a></p>
+<h1>bytes</h1>
+<p class="subtitle">A row of numbers from 0 to 255. The letters are only how Python shows them.</p>
+
+<h2>With <code>data = b"GET k\r\n"</code></h2>
+<table>
+  <tr><th>Write</th><th>Get</th><th>Remember</th></tr>
+  <tr><td><code>data[0]</code></td><td><code>71</code></td><td>one position: <code>int</code></td></tr>
+  <tr><td><code>data[0:1]</code></td><td><code>b"G"</code></td><td>a range: <code>bytes</code></td></tr>
+  <tr><td><code>data[0:1] == b"G"</code></td><td><code>True</code></td><td>compare bytes with bytes</td></tr>
+  <tr><td><code>len(data)</code></td><td><code>7</code></td><td><code>\r\n</code> is two bytes</td></tr>
+  <tr><td><code>data.find(b"\r\n")</code></td><td><code>5</code></td><td><code>-1</code> if not found</td></tr>
+  <tr><td><code>data[4:99]</code></td><td><code>b"k\r\n"</code></td><td>slices never raise, they come back short</td></tr>
+  <tr><td><code>data[99]</code></td><td><code>IndexError</code></td><td>a single position does raise</td></tr>
+  <tr><td><code>list(data)</code></td><td><code>[71, 69, 84, 32, 107, 13, 10]</code></td><td>see the real numbers</td></tr>
+</table>
+
+<h2>Text and numbers</h2>
+<table>
+  <tr><th>From → to</th><th>Write</th></tr>
+  <tr><td>bytes → text</td><td><code>b"GET".decode()</code></td></tr>
+  <tr><td>text → bytes</td><td><code>"GET".encode()</code></td></tr>
+  <tr><td>digits → int</td><td><code>int(b"42")</code></td></tr>
+</table>
+<p>Not <code>str(b"GET")</code>: that gives <code>"b'GET'"</code>. Count bytes, not characters: <code>"é"</code> is 1 character but 2 bytes in UTF-8.</p>
+
+<p class="note">Source: <a href="https://docs.python.org/3/library/stdtypes.html#bytes-objects">Python docs: bytes objects</a> · See also <a href="resp2.html">RESP2</a></p>
+
+</main>
+</body>
+</html>

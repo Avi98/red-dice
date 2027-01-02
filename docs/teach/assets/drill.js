@@ -9,6 +9,7 @@
  *     ...
  *   </div>
  *
+ * data-hint (optional): replaces the default advice after a wrong answer.
  * data-accept: accepted answers separated by "||". Before comparing, both sides
  * are normalised: whitespace and any "select." prefix are removed and quotes are
  * unified, so `ep.register(fd, select.EPOLLIN)` == `ep.register(fd,EPOLLIN)`.
@@ -43,7 +44,7 @@
     const check = () => {
       const ok = accepted.includes(canon(input.value));
       fb.className = "feedback " + (ok ? "right" : "wrong");
-      fb.textContent = ok ? "Correct." : "Not yet. Check the call name, the arguments and the mask, then try again.";
+      fb.textContent = ok ? "Correct." : "Not yet. " + (item.dataset.hint || "Check the call name, the arguments and the mask, then try again.");
     };
     row.querySelector(".check").addEventListener("click", check);
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") check(); });

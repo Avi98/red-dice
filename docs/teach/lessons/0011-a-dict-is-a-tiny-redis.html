@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0011 · A dict is a tiny Redis</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0011 · Python dictionaries · builds on <a href="0009-one-frame-in-one-value-out.html#bytes">bytes (0009 §0)</a> · pure Python, no Docker</p>
+<h1>A dict is a tiny Redis</h1>
+<p class="subtitle">You give it a key, it gives you back the value. Most mistakes are about a key that's missing, or a key of the wrong type.</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  A working <code>SET</code>, <code>GET</code>, <code>EXISTS</code> and <code>DEL</code> on top of a plain dict. The checker prints <code>7 / 7 passed</code>.
+</div>
+
+<h2>1 · Keys and values</h2>
+<p>A <strong>dict</strong> stores pairs. Each <em>key</em> is there once and leads to one <em>value</em>:</p>
+<pre>store = {b"name": b"ada", b"lang": b"py"}
+<span class="dim">#        key      value    key      value</span>
+
+store[b"name"]           <span class="dim"># → b"ada"   read</span>
+store[b"city"] = b"pune" <span class="dim"># add: the key is new</span>
+store[b"lang"] = b"c"    <span class="dim"># replace: the key was there already</span>
+del store[b"city"]       <span class="dim"># remove</span>
+len(store)               <span class="dim"># → 2        number of pairs</span></pre>
+<p>Your server already has one: <code>connections</code> leads from an fd (the key) to its socket (the value).</p>
+
+<h2>2 · When the key isn't there</h2>
+<p>Square brackets insist that the key exists. The other forms let you choose what happens:</p>
+<table>
+  <tr><th>Write</th><th>Key is there</th><th>Key is missing</th></tr>
+  <tr><td><code>d[k]</code></td><td>the value</td><td><code>KeyError</code></td></tr>
+  <tr><td><code>d.get(k)</code></td><td>the value</td><td><code>None</code></td></tr>
+  <tr><td><code>d.get(k, 0)</code></td><td>the value</td><td><code>0</code>, your default</td></tr>
+  <tr><td><code>k in d</code></td><td><code>True</code></td><td><code>False</code></td></tr>
+  <tr><td><code>del d[k]</code></td><td>removes it</td><td><code>KeyError</code></td></tr>
+  <tr><td><code>d.pop(k)</code></td><td>removes it, returns the value</td><td><code>KeyError</code></td></tr>
+  <tr><td><code>d.pop(k, None)</code></td><td>removes it, returns the value</td><td><code>None</code></td></tr>
+</table>
+<p>Use <code>d[k]</code> when a missing key would be a bug: you <em>want</em> the error. Use <code>get</code> when missing is normal. (<a href="https://docs.python.org/3/library/stdtypes.html#typesmapping">Python docs</a>)</p>
+<p><code>in</code> looks at <strong>keys</strong>, not values. It's also the right way to ask “is it there?”:</p>
+<pre>d = {b"k": b""}      <span class="dim"># the key exists, its value is empty</span>
+
+if d.get(b"k"): ...  <span class="dim"># skipped! b"" counts as false in an if</span>
+<span class="hl">if b"k" in d: ...    <span class="dim"># runs: the key is there</span></span></pre>
+
+<h2>3 · What can be a key?</h2>
+<p>To find a key quickly, Python doesn't search the pairs one by one. It turns the key into a number, its <strong>hash</strong>, and the hash says where to look. Then it checks with <code>==</code> that it found the right key.</p>
+<p>That only works if the key's hash never changes. If you could edit a key after storing it, Python would look in the wrong place. So a key must be <a href="../reference/glossary.html#hashable"><strong>hashable</strong></a> (<a href="https://docs.python.org/3/glossary.html#term-hashable">definition</a>). Values can be anything.</p>
+<table>
+  <tr><th>Can be a key</th><th>Can't be a key</th></tr>
+  <tr><td><code>bytes</code>, <code>str</code>, <code>int</code>, <code>float</code>, <code>bool</code>, <code>None</code></td><td><code>list</code>, <code>dict</code>, <code>set</code>, <code>bytearray</code></td></tr>
+  <tr><td>a <code>tuple</code> of hashable things: <code>(1, 2)</code></td><td>a <code>tuple</code> with a list inside: <code>(1, [2])</code></td></tr>
+</table>
+<p>In the built-in types, the pattern is simple: if you can change it in place, it can't be a key.</p>
+<pre>{[1, 2]: b"v"}    <span class="dim"># TypeError: unhashable type: 'list'</span>
+{(1, 2): b"v"}    <span class="dim"># fine</span></pre>
+
+<h3>Equal keys are the same key</h3>
+<pre>d = {b"name": b"ada"}
+d[b"name"]                 <span class="dim"># → b"ada"</span>
+<span class="hl">d["name"]                  <span class="dim"># KeyError: "name" == b"name" is False</span></span>
+
+{1: "a", True: "b"}        <span class="dim"># → {1: "b"}   because 1 == True</span></pre>
+<p>The first one will matter to you. Your decoder gives <code>bytes</code>, so the store's keys are <code>bytes</code>. Look one up with a <code>str</code> and it's simply not there. With <code>get</code> you don't even see an error, only <code>None</code>.</p>
+
+<h2>4 · Going through a dict</h2>
+<pre>for key in store: ...                <span class="dim"># keys</span>
+for value in store.values(): ...     <span class="dim"># values</span>
+for key, value in store.items(): ... <span class="dim"># both</span></pre>
+<p>Pairs come out in the order you first added them. Don't add or remove keys during the loop, or you get <code>RuntimeError: dictionary changed size during iteration</code>. Loop over a copy of the keys instead: <code>for key in list(store):</code>.</p>
+
+<h3>Drill: what does each one give?</h3>
+<p>Use <code>d = {b"a": b"1", b"b": b""}</code>. If it raises, type the error's name.</p>
+<div class="drill">
+  <div class="item" data-hint="get never raises. What does it give without a default?" data-accept="None"><p><code>d.get(b"z")</code></p></div>
+  <div class="item" data-hint="Does `in` look at keys or at values?" data-accept="False"><p><code>b"1" in d</code></p></div>
+  <div class="item" data-hint="Is the str &quot;a&quot; equal to the bytes b&quot;a&quot;?" data-accept="KeyError"><p><code>d["a"]</code></p></div>
+  <div class="item" data-hint="The key is there. Its value is empty, but is that the same as missing?" data-accept="True"><p><code>b"b" in d</code></p></div>
+  <div class="item" data-hint="pop removes the pair and hands back… which half?" data-accept="b&quot;1&quot;"><p><code>d.pop(b"a", None)</code></p></div>
+  <div class="item" data-hint="Can you change a list in place? Then what does Python say when you use it as a key?" data-accept="TypeError"><p><code>d[[1]] = b"x"</code></p></div>
+</div>
+
+<h2>5 · Build it</h2>
+<p>Create <code>micro_lesson/mini_store.py</code> with one function. It gets the dict, and a command as your decoder will deliver it:</p>
+<pre>def execute(store: dict[bytes, bytes], args: list[bytes]) -&gt; bytes | str | int | None:
+    ...</pre>
+<table>
+  <tr><th><code>args</code></th><th>Return</th></tr>
+  <tr><td><code>[b"SET", b"k", b"v"]</code></td><td><code>"OK"</code></td></tr>
+  <tr><td><code>[b"GET", b"k"]</code></td><td>the value, or <code>None</code></td></tr>
+  <tr><td><code>[b"EXISTS", b"k"]</code></td><td><code>1</code> or <code>0</code></td></tr>
+  <tr><td><code>[b"DEL", b"a", b"b"]</code></td><td>how many keys were really removed; <a href="https://redis.io/docs/latest/commands/del/">missing keys are ignored</a></td></tr>
+</table>
+<ol class="steps">
+  <li><strong>Run the checker</strong> and watch it fail:
+<pre>uv run python docs/teach/assets/check_mini_store.py</pre></li>
+  <li><strong>Write <code>SET</code> and <code>GET</code></strong>, then run it again.
+    <details><summary>Hint: my command is never recognised</summary><p>What type is <code>args[0]</code>? Compare bytes with bytes.</p></details></li>
+  <li><strong>Write <code>EXISTS</code>.</strong>
+    <details><summary>Hint: an empty value still exists</summary><p>Ask about the key, not about the value (section 2).</p></details></li>
+  <li><strong>Write <code>DEL</code></strong>, which takes one key or several.
+    <details><summary>Hint: counting</summary><p><code>args[1:]</code> gives all the keys. Count a key only if it was there just before you removed it.</p></details></li>
+</ol>
+
+<h2>6 · Quiz: retrieval</h2>
+<div class="quiz">
+  <div class="q" data-answer="2">
+    <p>1. Why can't a list be a dict key?</p>
+    <div class="opts">
+      <button class="opt" data-why="Size doesn't matter. A very long bytes object is a fine key.">Lists are too long</button>
+      <button class="opt" data-why="Lists compare with == perfectly well.">Lists can't be compared</button>
+      <button class="opt" data-why="If it changed after being stored, its hash would no longer lead to the right place.">Lists can be changed</button>
+      <button class="opt" data-why="A tuple may hold mixed types too, and it can be a key.">Lists hold mixed types</button>
+    </div>
+  </div>
+  <div class="q" data-answer="0">
+    <p>2. A client has left, and its fd may or may not still be in <code>connections</code>. Which line forgets it safely?</p>
+    <div class="opts">
+      <button class="opt" data-why="Removes it if it's there, and does nothing if it isn't.">connections.pop(fd, None)</button>
+      <button class="opt" data-why="This only reads. The dead socket stays in the dict.">connections.get(fd, None)</button>
+      <button class="opt" data-why="This keeps the fd as a key, now leading to None.">connections[fd] = None</button>
+      <button class="opt" data-why="KeyError if the fd is already gone.">del connections[fd]</button>
+    </div>
+  </div>
+  <div class="q" data-answer="3">
+    <p>3. The store holds <code>{b"k": b"v"}</code>. What does <code>store.get("k")</code> do?</p>
+    <div class="opts">
+      <button class="opt" data-why="Python never converts between str and bytes for you.">It returns b"v"</button>
+      <button class="opt" data-why="That's what store[&quot;k&quot;] would do. get doesn't raise for a missing key.">It raises KeyError</button>
+      <button class="opt" data-why="A str is hashable, so it's an allowed key. It just isn't in there.">It raises TypeError</button>
+      <button class="opt" data-why="&quot;k&quot; isn't equal to b&quot;k&quot;, so the key is missing, and get hides that quietly.">It returns None</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+<p class="note">Question 2 is the “forget” step from <a href="0008-every-client-ends-clean-up-once.html">lesson 0008</a>. It's still missing in your server (G-29).</p>
+
+<h2>7 · Primary source</h2>
+<p>Read <a href="https://docs.python.org/3/tutorial/datastructures.html#dictionaries"><strong>Dictionaries</strong></a> in the official Python tutorial. It takes about five minutes. To keep at hand: the <a href="../reference/dict.html">dict sheet</a>, which also has <code>setdefault</code> and <code>update</code>.</p>
+
+<footer>
+  <p><strong>Stuck or curious?</strong> Paste your code or the checker's output to your teacher agent. Or ask, for example: “how would I make a key expire, like Redis's <code>EXPIRE</code>?”, “what if two keys have the same hash?”, or “when do I use a set instead?”</p>
+  <p>Previous: <a href="0010-test-epoll-without-epoll.html">0010 · Test epoll without epoll</a> · Next: <a href="0012-name-the-failure.html">0012 · Name the failure</a> · <a href="../reference/glossary.html">Glossary</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/drill.js"></script>
+</body>
+</html>

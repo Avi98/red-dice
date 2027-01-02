@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0012 · Name the failure</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0012 · Python exceptions · prepares <a href="0009-one-frame-in-one-value-out.html">0009</a>, explains <a href="../../lessons/gaps-and-mistakes.md">G-34 and G-36</a> · no Docker</p>
+<h1>Name the failure</h1>
+<p class="subtitle">An exception's type tells the caller what went wrong, so the caller can decide what to do.</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  The three exceptions your RESP decoder needs, and a function that reacts correctly to each. The checker prints <code>8 / 8 passed</code>.
+</div>
+
+<h2>1 · What <code>raise</code> does</h2>
+<p>An <strong>exception</strong> is an object that says “I can't continue”. <code>raise</code> stops the function at once. Python then goes back through the callers, one by one, until a <code>try</code> has an <code>except</code> that matches:</p>
+<pre>def read_age(text):
+    return int(text)          <span class="dim"># int("abc") raises ValueError</span>
+
+def greet(text):
+    age = read_age(text)
+    print("never printed")    <span class="dim"># skipped</span>
+
+try:
+    greet("abc")
+<span class="hl">except ValueError as e:       <span class="dim"># matches: the search ends here</span></span>
+    print("not a number:", e) <span class="dim"># e is the exception object</span></pre>
+<p>If nothing matches, the program stops and prints a traceback. That's useful: you see the real problem and where it happened.</p>
+
+<h2>2 · <code>except</code> also catches the children</h2>
+<p>Exceptions are classes, arranged in a family tree. Here is a small part of it (<a href="https://docs.python.org/3/library/exceptions.html#exception-hierarchy">full tree</a>):</p>
+<pre>BaseException
+├── KeyboardInterrupt            <span class="dim"># Ctrl-C</span>
+└── Exception
+    ├── ValueError
+    ├── TypeError
+    ├── LookupError
+    │   └── KeyError             <span class="dim"># d["missing"]</span>
+    └── OSError
+        ├── BlockingIOError
+        └── ConnectionError
+            └── ConnectionResetError</pre>
+<p><code>except X</code> catches <code>X</code> and everything below it. So <code>except ConnectionError</code> catches a reset, and <code>except Exception</code> catches nearly everything, <strong>including your own bugs</strong>.</p>
+<p>That's G-34 in your server. <code>except Exception</code> sits around the whole loop, so one client's reset, or a simple typo, shuts the server down and never says why.</p>
+<p>The rule: <strong>catch only what you know how to handle, and let the rest through</strong>. The Python tutorial gives <a href="https://docs.python.org/3/tutorial/errors.html#handling-exceptions">the same advice</a>.</p>
+<pre>try:
+    ...
+except ConnectionError:       <span class="dim"># you know what to do: drop this client</span>
+    ...
+except ValueError:            <span class="dim"># tried in order, the first match wins</span>
+    ...</pre>
+
+<h2>3 · Make your own</h2>
+<p>An exception of your own is a class that inherits from <code>Exception</code>. Often that's all:</p>
+<pre>class ConfigMissing(Exception):
+    """The config file isn't there yet."""
+
+raise ConfigMissing("no app.conf")   <span class="dim"># str(e) → "no app.conf"</span></pre>
+<p>Why not just raise <code>ValueError</code>? Because Python's own code raises it too. With your own type, the caller knows exactly which failure this is.</p>
+<p><strong>One type for each different reaction.</strong> If the caller would do the same thing for two failures, one type is enough.</p>
+
+<h3>Carry details</h3>
+<p>To let the handler use a detail, store it as an attribute:</p>
+<pre>class ConfigError(Exception):
+    def __init__(self, reason, line):
+<span class="hl">        super().__init__(f"{reason} (line {line})")   <span class="dim"># the message</span></span>
+        self.line = line                              <span class="dim"># the detail</span>
+
+try:
+    raise ConfigError("bad port", 3)
+except ConfigError as e:
+    str(e)    <span class="dim"># → "bad port (line 3)"</span>
+    e.line    <span class="dim"># → 3</span></pre>
+<p><code>super().__init__(…)</code> hands the message to <code>Exception</code>. Leave it out and <code>str(e)</code> becomes <code>"('bad port', 3)"</code>.</p>
+
+<h2>4 · Turn one exception into another</h2>
+<p>Sometimes a low-level error means something more specific to you. Catch it, and raise your own <code>from</code> it:</p>
+<pre>def read_port(text, line):
+    try:
+        return int(text)
+    except ValueError as e:
+<span class="hl">        raise ConfigError("bad port", line) from e</span></pre>
+<p>The caller only needs to know <code>ConfigError</code>. The traceback still shows both, joined by “The above exception was the direct cause of the following exception” (<a href="https://docs.python.org/3/tutorial/errors.html#exception-chaining">chaining</a>).</p>
+<p>Compare G-36: <code>raise Exception("failed to close")</code> goes the other way, from a specific type to the vaguest one. The caller can no longer tell what happened.</p>
+
+<h3>Drill</h3>
+<p>For the first three, answer <code>yes</code> or <code>no</code>. Use the tree from section 2, from memory if you can.</p>
+<div class="drill">
+  <div class="item" data-hint="Is ConnectionResetError somewhere below OSError?" data-accept="yes||Yes"><p>Does <code>except OSError</code> catch <code>ConnectionResetError</code>?</p></div>
+  <div class="item" data-hint="except catches the class itself and its children, never its parents." data-accept="no||No"><p>Does <code>except ConnectionError</code> catch <code>OSError</code>?</p></div>
+  <div class="item" data-hint="Where does Ctrl-C sit: below Exception, or next to it?" data-accept="no||No"><p>Does <code>except Exception</code> catch <code>KeyboardInterrupt</code>?</p></div>
+  <div class="item" data-hint="class …(…): The parent goes in the brackets." data-accept="class TooBig(Exception):"><p>Write the first line of your own exception, <code>TooBig</code>.</p></div>
+  <div class="item" data-hint="Format: raise New(…) from the-old-one" data-accept="raise TooBig(&quot;size&quot;) from e"><p>You caught <code>e</code>. Raise <code>TooBig("size")</code> and keep <code>e</code> as its cause.</p></div>
+</div>
+
+<h2>5 · Build it</h2>
+<p>Your decoder has three things to report, and the server reacts differently to each:</p>
+<table>
+  <tr><th>Exception</th><th>Meaning</th><th>Reaction</th></tr>
+  <tr><td><code>Incomplete</code></td><td>the rest hasn't arrived yet</td><td><code>"wait"</code></td></tr>
+  <tr><td><code>ProtocolError(reason, pos)</code></td><td>these bytes can never be valid</td><td><code>"close"</code></td></tr>
+  <tr><td><code>RespError</code></td><td>a valid <code>-ERR …</code> frame; the decoder <em>returns</em> it as a value</td><td><code>"run"</code></td></tr>
+</table>
+<ol class="steps">
+  <li><strong>Create <code>src/redis_event_loop/core/errors.py</code></strong> with the three classes. <code>ProtocolError</code> needs a readable message and a <code>.pos</code>.</li>
+  <li><strong>Create <code>micro_lesson/next_step.py</code></strong>. Call <code>decode(data)</code>, and return <code>"run"</code>, <code>"wait"</code> or <code>"close"</code>:
+<pre>def next_step(decode, data: bytes) -&gt; str:
+    ...</pre>
+    <details><summary>Hint: where does <code>"run"</code> go?</summary><p>If <code>decode(data)</code> doesn't raise, the next line simply runs.</p></details></li>
+  <li><strong>Run the checker:</strong>
+<pre>uv run python docs/teach/assets/check_exceptions.py</pre>
+    <details><summary>Hint: “TypeError was swallowed”</summary><p>That's a bug in the decoder, not something a client did. Which of your <code>except</code> lines is too wide?</p></details></li>
+  <li><strong>Use them in <code>resp.py</code></strong>. Import the three names there, and replace <code>NeedMore</code> with <code>Incomplete</code>. The <a href="0009-one-frame-in-one-value-out.html">lesson 0009</a> checker will then find them.
+    <details><summary>Hint: an unknown type byte</summary><p><code>decode_one[b"?"]</code> raises <code>KeyError</code>. Which of your three does that mean? Section 4 shows how to turn one into the other.</p></details></li>
+</ol>
+
+<h2>6 · Quiz: retrieval</h2>
+<div class="quiz">
+  <div class="q" data-answer="1">
+    <p>1. Why does <code>Incomplete</code> get its own type, apart from <code>ProtocolError</code>?</p>
+    <div class="opts">
+      <button class="opt" data-why="Speed isn't the reason. Any exception type costs about the same.">It is faster</button>
+      <button class="opt" data-why="Wait for one, close for the other. Different reactions need different types.">Callers react differently</button>
+      <button class="opt" data-why="Python is happy with a single type for everything.">Python requires it</button>
+      <button class="opt" data-why="Both can carry a message. That doesn't separate them.">Messages look nicer</button>
+    </div>
+  </div>
+  <div class="q" data-answer="3">
+    <p>2. One client resets its connection. Where should that exception be caught?</p>
+    <div class="opts">
+      <button class="opt" data-why="Then the loop has already ended, and every client is gone. That's G-34.">Around the whole loop</button>
+      <button class="opt" data-why="main can only notice that the server died.">Around the main function</button>
+      <button class="opt" data-why="Then the server stops, because of a single client.">Nowhere in the server</button>
+      <button class="opt" data-why="Drop this client, and the loop carries on with the others.">Around that client's work</button>
+    </div>
+  </div>
+  <div class="q" data-answer="0">
+    <p>3. What does <code>from e</code> add to <code>raise ProtocolError(…) from e</code>?</p>
+    <div class="opts">
+      <button class="opt" data-why="Both appear in the traceback, so you can see what really happened.">It records the cause</button>
+      <button class="opt" data-why="Only ProtocolError travels up. e is attached to it.">It raises both exceptions</button>
+      <button class="opt" data-why="It does the opposite: the original stays visible.">It hides the original</button>
+      <button class="opt" data-why="Nothing is run again.">It retries the call</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+
+<h2>7 · Primary source</h2>
+<p>Read <a href="https://docs.python.org/3/tutorial/errors.html"><strong>Errors and Exceptions</strong></a> in the official Python tutorial, sections 8.3 to 8.6. To keep at hand: the <a href="../reference/exceptions.html">exceptions sheet</a>, which also covers <code>else</code> and <code>finally</code>.</p>
+
+<footer>
+  <p><strong>Stuck or curious?</strong> Paste your code or the checker's output to your teacher agent. Or ask, for example: “when do I need <code>finally</code>?”, “how do I test that something raises?”, or “how would I fix G-34 now?”</p>
+  <p>Previous: <a href="0011-a-dict-is-a-tiny-redis.html">0011 · A dict is a tiny Redis</a> · <a href="../reference/glossary.html">Glossary</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/drill.js"></script>
+</body>
+</html>

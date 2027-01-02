@@ -31,6 +31,22 @@
   <tr id="fin"><td>FIN (hang-up)</td><td>The orderly TCP close a peer sends on <code>close()</code>. Your side sees “readable”, and <code>recv</code> returns <code>b''</code>.</td></tr>
   <tr id="rst"><td>RST (reset)</td><td>An abortive TCP close (crash, <code>SO_LINGER</code> 0, data sent to a closed socket). <code>recv</code>/<code>send</code> raise <code>ConnectionResetError</code>.</td></tr>
   <tr id="client-cleanup"><td>Client cleanup</td><td>unregister → close → forget, done once per client, for every way it can end.</td></tr>
+  <tr id="frame"><td>Frame</td><td>One complete RESP value on the wire, from its type byte to its last <code>\r\n</code>. An array frame includes all its elements.</td></tr>
+  <tr id="incomplete"><td>Incomplete</td><td>The bytes so far are the start of a valid frame, but the rest hasn't arrived. Not an error: keep them and go back to the event loop.</td></tr>
+  <tr id="binary-safe"><td>Binary-safe</td><td>Can carry any bytes, including <code>\r\n</code> and <code>\0</code>, because the length is sent first. Bulk strings are; simple strings aren't.</td></tr>
+  <tr id="fixture"><td>Fixture</td><td>A function pytest runs to prepare something for a test. The test asks for it by naming it as a parameter.</td></tr>
+  <tr id="monkeypatch"><td>monkeypatch</td><td>pytest's built-in fixture that replaces an attribute, dict item or environment variable, and restores it after the test.</td></tr>
+  <tr id="mock"><td>Mock</td><td>A stand-in object that records the calls made to it. Shows which calls your code makes, not whether the real object would accept them.</td></tr>
+  <tr id="spec"><td>spec</td><td>The list of names a mock is allowed to have. Any other name raises <code>AttributeError</code>.</td></tr>
+  <tr id="integration-test"><td>Integration test</td><td>A test that runs your code against the real thing: here, real sockets and a real epoll, on Linux.</td></tr>
+  <tr id="bytes"><td>bytes</td><td>A Python sequence of numbers from 0 to 255. What <code>recv</code> returns. Not text until you <code>decode()</code> it. See the <a href="bytes.html">bytes sheet</a>.</td></tr>
+  <tr id="encoding"><td>Encoding</td><td>The rule that maps characters to bytes and back. Python's <code>encode()</code> and <code>decode()</code> use UTF-8 by default.</td></tr>
+  <tr id="dict"><td>dict</td><td>Python's key → value store. Each key is there once. See the <a href="dict.html">dict sheet</a>.</td></tr>
+  <tr id="hash"><td>Hash</td><td>A number computed from a key that tells a dict where to look. Equal keys have equal hashes.</td></tr>
+  <tr id="hashable"><td>Hashable</td><td>Has a hash that never changes, so it can be a dict key. <code>bytes</code>, <code>str</code> and <code>int</code> are; <code>list</code>, <code>dict</code> and <code>set</code> aren't.</td></tr>
+  <tr id="exception"><td>Exception</td><td>An object that says “I can't continue”. <code>raise</code> sends it up through the callers until a matching <code>except</code>. See the <a href="exceptions.html">exceptions sheet</a>.</td></tr>
+  <tr id="traceback"><td>Traceback</td><td>The list of calls Python prints when nothing caught an exception. The last line is the exception itself.</td></tr>
+  <tr id="chaining"><td>Chaining</td><td><code>raise New(…) from e</code>: a new exception that remembers the one that caused it.</td></tr>
 </table>
 
 </main>

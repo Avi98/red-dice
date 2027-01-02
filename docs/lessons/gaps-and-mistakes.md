@@ -222,14 +222,75 @@ Run on macOS against the real server code with `select.poll` behind the epoll AP
 
 ---
 
+## Review 6 — 2027-01-02 — first draft of the RESP decoder (`core/resp.py`, untracked)
+
+Lesson for this review: [0009 · One frame in, one value out](../teach/lessons/0009-one-frame-in-one-value-out.html). Check: `uv run python docs/teach/assets/check_resp_decoder.py`.
+
+- [x] **G-38 · `read_int64` has no body → `IndentationError`** — *Fixed 2027-01-02: body is `...`, the file compiles.*
+  - **Where:** `resp.py:44`
+  - **Bug:** The module can't be imported. Same family as G-01 and G-35.
+  - **Hint:** `...` is enough until you write it.
+
+- [ ] **G-39 · `bytes` treated as `str`**
+  - **Where:** `resp.py:17-25, 35, 36`
+  - **Bug:** `data[0]` is an int, so `data[0] == "+"` is always False and every input returns `(None, None)`. `data[pos] != "\r"` is always True, so that loop runs off the end (`IndexError`). `str(data[1:pos])` gives the text `b'O'`.
+  - **Gap:** Indexing bytes gives an int, slicing gives bytes, and `.decode()` gives text.
+  - **Hint:** Lesson 0009 §0.
+
+- [ ] **G-40 · Wrong value and wrong consumed count in `read_simple_str`**
+  - **Where:** `resp.py:33-38`
+  - **Bug:** The loop appends a growing *prefix* each turn instead of slicing once. The count is `1 + 2n` but should be `n + 3`. They agree only for `+OK`; `+PONG\r\n` gives 9 instead of 7.
+  - **Gap:** The next frame starts where this one stopped, so a wrong count corrupts everything after it. One test example can pass by luck.
+  - **Hint:** Find the `\r\n` once. What's the position just after it?
+
+- [ ] **G-41 · `(None, None)` hides three different outcomes**
+  - **Where:** `resp.py:15, 28`
+  - **Bug:** Null, "not enough bytes yet" and "garbage" can't be told apart, and empty input raises a bare `Exception`.
+  - **Gap:** TCP is a stream, so a partial frame is normal. Same theme as G-06/G-20: a fallback that hides a failure.
+  - **Hint:** Which of the three should close the client?
+
+- [ ] **G-42 · Errors look like strings; return types are wrong**
+  - **Where:** `resp.py:41-47`
+  - **Bug:** `read_error` returns the same type as `read_simple_str`, so the caller can't tell `-ERR` from `+OK`. `tuple[str, int]` is wrong for integers, bulk strings (bytes), arrays and nulls.
+  - **Hint:** What does redis-py return for `-ERR …` inside an array?
+
+- [ ] **G-43 · Integers, bulk strings and arrays not written; readers take no position**
+  - **Where:** `resp.py:30-47`
+  - **Bug:** Real clients send arrays of bulk strings, so no real command can be decoded yet. Every reader assumes its frame starts at index 0, which can't work for an array's second element.
+  - **Gap:** Recursive descent: `reader(data, pos) → (value, next_pos)`.
+  - **Hint:** Lesson 0009 §4.
+
+- [ ] **G-44 · Still to come (not this lesson):** a buffer per client, a loop for several frames in one `recv`, an encoder for replies, limits on length and nesting, pytest tests. Connecting it to the server needs G-29, G-30 and G-34 fixed first.
+
+---
+
+## Review 7 — 2027-01-02 — first look at testing
+
+Lesson for this review: [0010 · Test epoll without epoll](../teach/lessons/0010-test-epoll-without-epoll.html). Check: `uv run python docs/teach/assets/check_notifier_tests.py`.
+
+- [ ] **G-45 · `notifier.py` can't be imported on macOS**
+  - **Where:** `notifier.py:11`
+  - **Bug:** `-> select.epoll` raises `AttributeError` during import, so no test on the Mac can even load `Epoll`.
+  - **Gap:** On Python 3.12, annotations are evaluated when `def` runs. pytest imports test files while collecting, before any fixture can patch anything.
+  - **Hint:** Which `from __future__ import …` postpones annotations?
+
+- [ ] **G-46 · `make test` can't work**
+  - **Where:** `Makefile:27`
+  - **Bug:** It calls bare `pytest` (not found unless the venv is active), passes `--cov` (pytest-cov isn't a dev dependency), and measures `just_one_sql`, which is a different project.
+  - **Gap:** Same as G-01: a command nobody has run is a guess.
+  - **Hint:** What do you type by hand to run pytest here?
+
+---
+
 ## Recurring themes (update as patterns repeat)
 
 | Theme | Seen in | Count |
 |---|---|---|
 | Listening vs connected socket | G-03 | 1 |
 | Abstraction leaks backend details | G-04, G-05, G-08 | 3 |
-| Commit without running | G-01, G-35 | 2 |
-| Guard hides failure (`if x is not None` skips silently) | G-06, G-20 | 2 |
+| Commit without running | G-01, G-35, G-38, G-46 | 4 |
+| Guard or fallback hides a failure | G-06, G-20, G-41 | 3 |
+| `bytes` treated as `str` | G-39 | 1 |
 | Never registered / never waits | G-02, G-20, G-21 | 3 |
 | Caller reaches past the abstraction | G-26 | 1 |
 | Descriptor reads/writes its own public name | G-27 | 1 |

@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0009 · One frame in, one value out</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0009 · Fixes <a href="../../lessons/gaps-and-mistakes.md">G-38 to G-43</a> · builds on <a href="0008-every-client-ends-clean-up-once.html">0008</a> · pure Python, no Docker</p>
+<h1>One frame in, one value out</h1>
+<p class="subtitle">A RESP decoder has to answer two questions: what did I read, and where did I stop?</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  <code>resp.py</code> decodes any RESP2 <a href="../reference/glossary.html#frame">frame</a>, or says clearly that it needs more bytes. The checker prints <code>10 / 10 passed</code>.
+</div>
+
+<h2 id="bytes">0 · First: how bytes work</h2>
+<p><code>recv</code> gives you <code>bytes</code>, not text. A <code>bytes</code> object is a <strong>row of small numbers</strong>, each from 0 to 255. Here is <code>data = b"GET k\r\n"</code>, 7 bytes long:</p>
+<table>
+  <tr><th>Position</th><td>0</td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td></tr>
+  <tr><th>Number stored</th><td>71</td><td>69</td><td>84</td><td>32</td><td>107</td><td>13</td><td>10</td></tr>
+  <tr><th>Shown as</th><td><code>G</code></td><td><code>E</code></td><td><code>T</code></td><td>space</td><td><code>k</code></td><td><code>\r</code></td><td><code>\n</code></td></tr>
+</table>
+<p>Python prints <code>b"GET k\r\n"</code> because that's easier to read than the numbers. The letters are only a way of showing them (<a href="https://docs.python.org/3/library/stdtypes.html#bytes-objects">Python docs</a>). Note that <code>\r</code> is <em>one</em> byte, 13, although you type two characters. So <code>\r\n</code> is two bytes.</p>
+
+<h3>One position gives a number, a range gives bytes</h3>
+<pre>data[0]            <span class="dim"># → 71      one position: an int</span>
+data[0:1]          <span class="dim"># → b"G"    a range: bytes, even for a single byte</span>
+
+data[0] == "G"     <span class="dim"># → False   int vs str</span>
+data[0] == b"G"    <span class="dim"># → False   int vs bytes</span>
+<span class="hl">data[0:1] == b"G"  <span class="dim"># → True    bytes vs bytes</span></span></pre>
+<p>Comparing different types raises no error. It's just always <code>False</code>, which makes this bug easy to miss. To test a type byte, compare bytes with bytes.</p>
+
+<h3>Finding and cutting</h3>
+<pre>data.find(b"\r\n")  <span class="dim"># → 5       where the match starts</span>
+data.find(b"?")     <span class="dim"># → -1      not found, and no error</span>
+data[0:3]           <span class="dim"># → b"GET"  positions 0, 1, 2: the end isn't included</span>
+data[4:99]          <span class="dim"># → b"k\r\n"  too long? You get what's there, no error</span>
+data[99]            <span class="dim"># IndexError</span></pre>
+
+<h3>From bytes to text and back</h3>
+<p>Text (<code>str</code>) is made of characters. An <em>encoding</em>, UTF-8 by default, says which bytes stand for which character:</p>
+<pre>b"GET".decode()    <span class="dim"># → "GET"     bytes to text</span>
+"GET".encode()     <span class="dim"># → b"GET"    text to bytes</span>
+str(b"GET")        <span class="dim"># → "b'GET'"  wrong tool: the printed form, as text</span>
+int(b"42")         <span class="dim"># → 42        int() accepts bytes directly</span>
+
+len("é")           <span class="dim"># → 1         one character</span>
+len("é".encode())  <span class="dim"># → 2         but two bytes</span></pre>
+<p>RESP lengths count <strong>bytes</strong>, so cut first and decode afterwards. Some data, such as an image, isn't text at all, and <code>decode()</code> can fail on it. That's why bulk strings stay <code>bytes</code> in this lesson.</p>
+
+<h3>Drill: what does each one give?</h3>
+<p>Answer without looking back up. Type the result as Python would print it.</p>
+<div class="drill">
+  <div class="item" data-hint="A range, not a single position. So which type?" data-accept="b&quot;*&quot;"><p><code>b"*1\r\n"[0:1]</code></p></div>
+  <div class="item" data-hint="What type is b&quot;+OK&quot;[0]? Can that equal a str?" data-accept="False"><p><code>b"+OK"[0] == "+"</code></p></div>
+  <div class="item" data-hint="\r is one byte, and so is \n." data-accept="4"><p><code>len(b":7\r\n")</code></p></div>
+  <div class="item" data-hint="Count from 0 to the position where \r sits." data-accept="4"><p><code>b"PING\r\n".find(b"\r\n")</code></p></div>
+  <div class="item" data-hint="The range goes past the end. Does a slice raise?" data-accept="b&quot;bc&quot;"><p><code>b"abc"[1:9]</code></p></div>
+  <div class="item" data-hint="str() doesn't decode. Include the outer quotes." data-accept="&quot;b'OK'&quot;"><p><code>str(b"OK")</code></p></div>
+</div>
+<p class="note">To keep at hand: the <a href="../reference/bytes.html">bytes sheet</a>. To explore, run <code>uv run python</code> and try <code>list(b"+OK\r\n")</code>.</p>
+
+<h2>1 · What your code does now</h2>
+<p>I ran your file and got:</p>
+<pre>Decode().main(b"+OK\r\n")               →  (None, None)
+Decode().main(b"*1\r\n$4\r\nPING\r\n")  →  (None, None)</pre>
+<p>Every <code>data[0] == "+"</code> compares an int with a str, so no branch ever matches. The fallback then hides it: you get <code>(None, None)</code> instead of an error.</p>
+<p>With the comparisons fixed, <code>+OK\r\n</code> gives <code>("b''b'O'", 5)</code>. The value is garbage: that's <code>str()</code> on bytes, added up once per loop turn. The 5 looks right, but only by luck. <code>parsed_len</code> starts at 1 and adds 2 per character:</p>
+<table>
+  <tr><th>Frame</th><th>Your count (1 + 2n)</th><th>Real length (n + 3)</th></tr>
+  <tr><td><code>+OK\r\n</code></td><td>5</td><td>5</td></tr>
+  <tr><td><code>+PONG\r\n</code></td><td><strong>9</strong></td><td>7</td></tr>
+</table>
+<p>The two formulas agree only when n = 2, and <code>OK</code> is the example everyone tries first. A wrong count matters because <strong>the next frame starts where this one stopped</strong>.</p>
+
+<h2>2 · The format, in one table</h2>
+<p>The first byte gives the type, and <code>\r\n</code> ends each part (<a href="https://redis.io/docs/latest/develop/reference/protocol-spec/">RESP spec</a>).</p>
+<table>
+  <tr><th>Byte</th><th>Type</th><th>Example</th><th>Python value</th></tr>
+  <tr><td><code>+</code></td><td>simple string</td><td><code>+OK\r\n</code></td><td><code>"OK"</code></td></tr>
+  <tr><td><code>-</code></td><td>error</td><td><code>-ERR bad\r\n</code></td><td><code>RespError("ERR bad")</code></td></tr>
+  <tr><td><code>:</code></td><td>integer</td><td><code>:-7\r\n</code></td><td><code>-7</code></td></tr>
+  <tr><td><code>$</code></td><td>bulk string</td><td><code>$5\r\nhello\r\n</code></td><td><code>b"hello"</code></td></tr>
+  <tr><td><code>*</code></td><td>array</td><td><code>*2\r\n:1\r\n:2\r\n</code></td><td><code>[1, 2]</code></td></tr>
+  <tr><td></td><td>null</td><td><code>$-1\r\n</code> or <code>*-1\r\n</code></td><td><code>None</code></td></tr>
+</table>
+<p>Bulk strings are <a href="../reference/glossary.html#binary-safe">binary-safe</a>: the data may itself contain <code>\r\n</code>. So read the length, then take exactly that many bytes. Never search for the end.</p>
+
+<h2>3 · Three outcomes, three names</h2>
+<p><code>(None, None)</code> currently has to mean “null”, “not enough bytes yet” and “garbage”. The caller needs to react differently to each one:</p>
+<table>
+  <tr><th>Outcome</th><th>Example</th><th>Signal</th><th>What the server will do</th></tr>
+  <tr><td>Complete</td><td><code>$-1\r\n</code></td><td>return <code>(value, consumed)</code></td><td>run the command</td></tr>
+  <tr><td><a href="../reference/glossary.html#incomplete">Incomplete</a></td><td><code>$5\r\nhel</code></td><td>raise <code>Incomplete</code></td><td>keep the bytes, go back to <code>wait()</code></td></tr>
+  <tr><td>Malformed</td><td><code>$abc\r\n</code></td><td>raise <code>ProtocolError</code></td><td>reply with an error, close this client</td></tr>
+</table>
+<p>Incomplete isn't a failure. TCP is a stream, so one <code>recv</code> can end anywhere, even between <code>\r</code> and <code>\n</code>. With one thread, a parser that waits for the rest would stop every other client. It has to <em>return to the loop</em>.</p>
+<p class="note">These names are my proposal, and the checker relies on them. <code>RespError</code> is <em>returned</em>, not raised, because an error can be one element of an array. redis-py does the same for ordinary error replies.</p>
+
+<h2>4 · The patterns that earn their place</h2>
+<ol>
+  <li><strong>Dispatch table.</strong> A dict from type byte to reader method replaces the <code>if/elif</code> chain. An unknown byte becomes one clear failure.</li>
+  <li><strong>Recursive descent with a position.</strong> Every reader takes <code>(data, pos)</code> and returns <code>(value, next_pos)</code>. An array can then call the same entry point for each element, and nesting works without extra code.</li>
+  <li><strong>One shared line reader.</strong> All five types start with “read up to <code>\r\n</code>”. Write it once, and raise <code>Incomplete</code> there.</li>
+  <li><strong><a href="https://sans-io.readthedocs.io/">Sans-I/O</a>.</strong> Bytes in, values out, no sockets. You already have this one: keep it. It's why the checker needs no server.</li>
+</ol>
+<p>Here are the first three together, on a made-up format where <code>n7;</code> is a number and <code>l2;…</code> is a list of two values:</p>
+<pre>def read_line(data, pos):
+    end = data.find(b";", pos)
+    if end == -1:
+        raise NeedMore
+    return data[pos:end], end + 1
+
+def read_number(data, pos):
+    raw, pos = read_line(data, pos)
+    return int(raw), pos
+
+def read_list(data, pos):
+    count, pos = read_number(data, pos)
+    items = []
+    for _ in range(count):
+<span class="hl">        item, pos = read_value(data, pos)   <span class="dim"># each item moves pos forward</span></span>
+        items.append(item)
+    return items, pos
+
+READERS = {b"n": read_number, b"l": read_list}
+
+def read_value(data, pos):
+    kind = data[pos:pos + 1]
+    if not kind:
+        raise NeedMore
+    return READERS[kind](data, pos + 1)
+
+read_value(b"l2;n7;l1;n8;", 0)   <span class="dim"># → ([7, [8]], 12)</span></pre>
+<p><strong>Skip</strong> a class per type, an abstract base class or a factory. Five small methods and a dict are easier to read, and nothing here needs swapping out (see G-08).</p>
+
+<h3>When bytes run out: two real designs</h3>
+<table>
+  <tr><th></th><th>Rewind and retry</th><th>Save state and resume</th></tr>
+  <tr><td>Who</td><td><a href="https://github.com/redis/redis-py/blob/master/redis/_parsers/resp2.py">redis-py</a>: <code>self._buffer.rewind(pos)</code></td><td><a href="https://github.com/redis/redis/blob/7.2/src/networking.c">Redis 7.2</a>: <code>c-&gt;multibulklen</code>, <code>c-&gt;bulklen</code></td></tr>
+  <tr><td>Good</td><td>The parser keeps no state</td><td>Never re-reads finished arguments</td></tr>
+  <tr><td>Cost</td><td>Re-parses from the start each time</td><td>State to keep, and reset, per client</td></tr>
+</table>
+<p>Use the first one now. The second is a state machine, and worth it when large commands arrive in many pieces.</p>
+
+<h2>5 · Quiz: retrieval</h2>
+<div class="quiz">
+  <div class="q" data-answer="1">
+    <p>1. <code>recv</code> gave you <code>$5\r\nhel</code>. What should the decoder do?</p>
+    <div class="opts">
+      <button class="opt" data-why="The length says 5, so 'hel' isn't the value. You'd hand over a truncated argument.">Return the three bytes</button>
+      <button class="opt" data-why="It's the start of a valid frame. Keep the bytes and let the loop carry on.">Raise Incomplete right away</button>
+      <button class="opt" data-why="Nothing is wrong with these bytes. The rest just hasn't arrived.">Raise ProtocolError right away</button>
+      <button class="opt" data-why="That would hold up every other client on the single thread.">Call recv once more</button>
+    </div>
+  </div>
+  <div class="q" data-answer="3">
+    <p>2. How many bytes does <code>$4\r\na\r\nb\r\n</code> consume?</p>
+    <div class="opts">
+      <button class="opt" data-why="That's the data only, without the header or the final CRLF.">Four bytes</button>
+      <button class="opt" data-why="That stops at the CRLF inside the data. Use the length, not a search.">Seven bytes</button>
+      <button class="opt" data-why="That leaves out the final CRLF, so the next frame would start with \r\n.">Eight bytes</button>
+      <button class="opt" data-why="4 for the header, 4 for the data (a, \r, \n, b), 2 for the final CRLF.">Ten bytes</button>
+    </div>
+  </div>
+  <div class="q" data-answer="0">
+    <p>3. Why must every reader return its next position?</p>
+    <div class="opts">
+      <button class="opt" data-why="An array can't know where element 2 begins until element 1 says where it ended.">The next element starts there</button>
+      <button class="opt" data-why="The kernel has already handed the bytes over. It doesn't track your parsing.">The kernel needs that number</button>
+      <button class="opt" data-why="The dispatch table only looks at the type byte.">The dispatch table requires it</button>
+      <button class="opt" data-why="Type checkers don't care. It's the parsing that breaks without it.">The type checker demands it</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+
+<h2>6 · Build it</h2>
+<ol class="steps">
+  <li><strong>Watch it fail.</strong> From the repo root:
+<pre>uv run python docs/teach/assets/check_resp_decoder.py</pre></li>
+  <li><strong>Define the three names</strong> at the top of <code>resp.py</code>: <code>Incomplete</code>, <code>ProtocolError</code>, <code>RespError</code>. All three can be plain <code>Exception</code> subclasses. New to this? <a href="0012-name-the-failure.html">Lesson 0012</a> teaches it and has you build exactly these three.</li>
+  <li><strong>Write the line reader and the dispatch table</strong>, then simple strings, errors and integers.
+    <details><summary>Hint: integers</summary><p><code>int(b"1_0")</code> is 10 in Python, but <code>:1_0</code> isn't valid RESP. Check the characters before you convert: an optional sign, then digits only.</p></details></li>
+  <li><strong>Bulk strings.</strong> Handle the length, then null, then “are all the bytes here?”, then the data.
+    <details><summary>Hint: enough bytes?</summary><p>You need the length <em>plus 2</em>. Redis's comment says the same: “Not enough data (+2 == trailing \r\n)”. Python slices won't warn you, they just come back shorter.</p></details>
+    <details><summary>Hint: a length that lies</summary><p>If the two bytes after the data aren't <code>\r\n</code>, that's a <code>ProtocolError</code>.</p></details></li>
+  <li><strong>Arrays</strong>, last. If the readers follow the position rule, this is a short loop.</li>
+  <li><strong>Rerun the checker</strong> until it prints <code>10 / 10 passed</code>, then run <code>uv run ty check src</code>. It will object to <code>tuple[str, int]</code> for integers and arrays, and rightly so.</li>
+</ol>
+<p class="note"><strong>Not yet:</strong> a buffer per client, several commands in one <code>recv</code> (pipelining), an encoder for replies, and limits on length and nesting. Real Redis also accepts plain <code>PING\r\n</code> as an <a href="https://redis.io/docs/latest/develop/reference/protocol-spec/#inline-commands">inline command</a>; yours will call it a <code>ProtocolError</code>, which is fine for now.</p>
+
+<h2>7 · Primary source</h2>
+<p>Read the <a href="https://redis.io/docs/latest/develop/reference/protocol-spec/"><strong>Redis serialization protocol specification</strong></a>, from “RESP protocol description” to “Null arrays”. That's all of RESP2. Then open <code>processMultibulkBuffer</code> in Redis 7.2's <a href="https://github.com/redis/redis/blob/7.2/src/networking.c">networking.c</a> and find the lines that raise each of your two exceptions. Quick reference: <a href="../reference/resp2.html">RESP2 sheet</a>.</p>
+
+<footer>
+  <p><strong>Stuck or curious?</strong> Paste your code or the checker's output to your teacher agent. Or ask, for example: “why does Redis keep <code>bulklen</code> on the client?”, “what happens with a million nested arrays?”, or “where should the buffer live?” (that's next).</p>
+  <p>Previous: <a href="0008-every-client-ends-clean-up-once.html">0008 · Every client ends: clean it up once</a> · Next: <a href="0010-test-epoll-without-epoll.html">0010 · Test epoll without epoll</a> · <a href="../reference/glossary.html">Glossary</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/drill.js"></script>
+</body>
+</html>

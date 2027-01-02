@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · pytest</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Testing · Lesson <a href="../lessons/0010-test-epoll-without-epoll.html">0010</a></p>
+<h1>pytest</h1>
+<p class="subtitle">Set up, do one thing, check. Then make sure the test can fail.</p>
+
+<h2>Run</h2>
+<table>
+  <tr><th>Command</th><th>Runs</th></tr>
+  <tr><td><code>uv run pytest</code></td><td>everything</td></tr>
+  <tr><td><code>uv run pytest tests/test_notifier.py::test_wait</code></td><td>one test</td></tr>
+  <tr><td><code>uv run pytest -k register</code></td><td>tests whose name matches</td></tr>
+  <tr><td><code>uv run pytest -x</code></td><td>stops at the first failure</td></tr>
+  <tr><td><code>uv run pytest --lf</code></td><td>only what failed last time</td></tr>
+</table>
+
+<h2>Order of events</h2>
+<pre>collect (imports test files)  →  fixtures  →  test  →  undo patches</pre>
+
+<h2>Fixture</h2>
+<pre>@pytest.fixture
+def thing(monkeypatch):         <span class="dim"># fixtures can use fixtures</span>
+    return make_thing()
+
+def test_it(thing): ...         <span class="dim"># parameter name = fixture name</span></pre>
+
+<h2>monkeypatch</h2>
+<pre>monkeypatch.setattr(module, "name", replacement)
+monkeypatch.setattr(module, "name", replacement, raising=False)  <span class="dim"># name may not exist</span>
+monkeypatch.setenv("PORT", "0")</pre>
+<p>Patch the name <strong>where it is looked up</strong>. After <code>from a import X</code> in <code>b.py</code>, patch <code>b.X</code>. After <code>import a</code>, patch <code>a.X</code>.</p>
+
+<h2>Mock</h2>
+<table>
+  <tr><th>Write</th><th>Meaning</th></tr>
+  <tr><td><code>Mock(spec=["poll", "close"])</code></td><td>only these names exist</td></tr>
+  <tr><td><code>Mock(return_value=x)</code></td><td>calling it gives <code>x</code> (fake a class or factory)</td></tr>
+  <tr><td><code>m.poll.return_value = []</code></td><td><code>m.poll(…)</code> gives <code>[]</code></td></tr>
+  <tr><td><code>m.poll.side_effect = OSError</code></td><td><code>m.poll(…)</code> raises it</td></tr>
+  <tr><td><code>m.poll.assert_called_once_with(1)</code></td><td>exactly one call, with these arguments</td></tr>
+  <tr><td><code>m.close.assert_not_called()</code></td><td>never called</td></tr>
+</table>
+
+<h2>Which kind of test?</h2>
+<table>
+  <tr><th>Code</th><th>Test with</th></tr>
+  <tr><td>Bytes in, values out (<code>resp.py</code>)</td><td>plain calls and <code>assert</code>, no mocks</td></tr>
+  <tr><td>Thin wrapper over the kernel (<code>notifier.py</code>)</td><td>mock the kernel object, check the calls</td></tr>
+  <tr><td>The server loop</td><td>integration test: real sockets, real epoll, on Linux</td></tr>
+</table>
+
+<h2>Traps</h2>
+<table>
+  <tr><th>Symptom</th><th>Cause</th></tr>
+  <tr><td><code>AttributeError</code> during collection</td><td>the import itself fails; fixtures haven't run yet</td></tr>
+  <tr><td>“no tests ran”</td><td>file or function name doesn't start with <code>test_</code></td></tr>
+  <tr><td>patch has no effect</td><td>patched where it's defined, not where it's looked up</td></tr>
+  <tr><td>typo passes</td><td>no <code>spec</code></td></tr>
+  <tr><td>“expected call not found”, same values</td><td>positional in one place, keyword in the other</td></tr>
+  <tr><td>green, but broken in production</td><td>the mock does something the real object never does</td></tr>
+</table>
+
+<p class="note">Sources: pytest <a href="https://docs.pytest.org/en/stable/how-to/fixtures.html">fixtures</a>, <a href="https://docs.pytest.org/en/stable/how-to/monkeypatch.html">monkeypatch</a>, <a href="https://docs.pytest.org/en/stable/how-to/usage.html">usage</a> · Python <a href="https://docs.python.org/3/library/unittest.mock.html">unittest.mock</a></p>
+
+</main>
+</body>
+</html>

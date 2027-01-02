@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Exceptions</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Reference · Python · Lesson <a href="../lessons/0012-name-the-failure.html">0012</a></p>
+<h1>Exceptions</h1>
+<p class="subtitle">Catch only what you know how to handle. Let the rest through.</p>
+
+<h2>The whole statement</h2>
+<pre>try:
+    risky()
+except KeyError:                   <span class="dim"># tried in order, first match wins</span>
+    ...
+except (ValueError, TypeError) as e:
+    ...
+else:                              <span class="dim"># only if nothing was raised</span>
+    ...
+finally:                           <span class="dim"># always: close sockets and files here</span>
+    ...</pre>
+
+<h2>Raise</h2>
+<table>
+  <tr><th>Write</th><th>Does</th></tr>
+  <tr><td><code>raise ProtocolError("bad length", 4)</code></td><td>stops here, looks for a matching <code>except</code></td></tr>
+  <tr><td><code>raise New(…) from e</code></td><td>the same, and keeps <code>e</code> as the cause</td></tr>
+  <tr><td><code>raise</code></td><td>inside <code>except</code>: passes the same exception on</td></tr>
+</table>
+
+<h2>Your own</h2>
+<pre>class ConfigMissing(Exception):
+    """One line: when does this happen?"""
+
+class ConfigError(Exception):
+    def __init__(self, reason, line):
+        super().__init__(f"{reason} (line {line})")
+        self.line = line</pre>
+<p>One type for each different reaction. Names of errors usually end in <code>Error</code>.</p>
+
+<h2>The ones your server meets</h2>
+<table>
+  <tr><th>Exception</th><th>Parent</th><th>When</th></tr>
+  <tr><td><code>BlockingIOError</code></td><td><code>OSError</code></td><td>non-blocking socket: nothing to read, or no room to send</td></tr>
+  <tr><td><code>ConnectionResetError</code></td><td><code>ConnectionError</code></td><td>the client reset the connection</td></tr>
+  <tr><td><code>BrokenPipeError</code></td><td><code>ConnectionError</code></td><td>you sent to a connection that's closed</td></tr>
+  <tr><td><code>FileNotFoundError</code></td><td><code>OSError</code></td><td><code>unregister</code> with an fd epoll doesn't know</td></tr>
+  <tr><td><code>KeyError</code></td><td><code>LookupError</code></td><td><code>d[k]</code> without that key</td></tr>
+  <tr><td><code>KeyboardInterrupt</code></td><td><code>BaseException</code></td><td>Ctrl-C; <code>except Exception</code> doesn't catch it</td></tr>
+</table>
+
+<h2>Traps</h2>
+<table>
+  <tr><th>Wrong</th><th>Why</th><th>Right</th></tr>
+  <tr><td><code>except:</code></td><td>catches even Ctrl-C</td><td>name the type</td></tr>
+  <tr><td><code>except Exception: pass</code></td><td>hides your bugs</td><td>name the type, or don't catch</td></tr>
+  <tr><td><code>except E as e: raise e</code></td><td>does nothing useful</td><td>remove the <code>try</code></td></tr>
+  <tr><td><code>raise Exception("…")</code></td><td>callers can't catch it precisely</td><td>your own type</td></tr>
+  <tr><td>parent listed before child</td><td>the child's <code>except</code> never runs</td><td>most specific first</td></tr>
+  <tr><td><code>__init__</code> without <code>super().__init__</code></td><td><code>str(e)</code> is <code>"('bad', 3)"</code></td><td>pass the message to <code>super()</code></td></tr>
+</table>
+
+<p class="note">Sources: Python <a href="https://docs.python.org/3/tutorial/errors.html">tutorial: errors</a>, <a href="https://docs.python.org/3/library/exceptions.html">built-in exceptions</a></p>
+
+</main>
+</body>
+</html>

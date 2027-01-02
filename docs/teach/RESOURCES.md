@@ -31,6 +31,34 @@
 - [Redis source: `src/networking.c`](https://github.com/redis/redis/blob/unstable/src/networking.c) and [`src/socket.c`](https://github.com/redis/redis/blob/unstable/src/socket.c)
   Use for: `readQueryFromClient` (nread 0 / -1 → `freeClientAsync`), `connSocketClose` (delete event, then close), `connSocketAcceptHandler`.
 
+- [Redis serialization protocol specification](https://redis.io/docs/latest/develop/reference/protocol-spec/)
+  The official RESP2/RESP3 spec. Use for: type bytes, nulls, inline commands, pipelining. Lesson 0009's primary source.
+- [Redis 7.2 source: `processMultibulkBuffer`](https://github.com/redis/redis/blob/7.2/src/networking.c) and [redis-py `_parsers/resp2.py`](https://github.com/redis/redis-py/blob/master/redis/_parsers/resp2.py)
+  Use for: the two ways to handle incomplete input (save state and resume vs rewind and retry).
+- [Python docs: bytes objects](https://docs.python.org/3/library/stdtypes.html#bytes-objects)
+  Use for: indexing vs slicing, `find`, `decode`. Lesson 0009, section 0.
+- [Sans-I/O](https://sans-io.readthedocs.io/)
+  Use for: why protocol parsers shouldn't touch sockets.
+
+- [pytest: How to use fixtures](https://docs.pytest.org/en/stable/how-to/fixtures.html)
+  Official. Use for: requesting fixtures, scopes, `yield` teardown. Lesson 0010's primary source.
+- [pytest: monkeypatch](https://docs.pytest.org/en/stable/how-to/monkeypatch.html)
+  Use for: `setattr(..., raising=False)`, environment variables, automatic undo.
+- [pytest: Good Integration Practices](https://docs.pytest.org/en/stable/explanation/goodpractices.html) and [Configuration](https://docs.pytest.org/en/stable/reference/customize.html)
+  Use for: test discovery, `src` layout, import modes, `testpaths`.
+- [Python docs: `unittest.mock`](https://docs.python.org/3/library/unittest.mock.html)
+  Use for: `spec`, `return_value`, `side_effect`, "Where to patch", and why mocks still need integration tests.
+
+- [Python tutorial: Dictionaries](https://docs.python.org/3/tutorial/datastructures.html#dictionaries)
+  Official, short. Lesson 0011's primary source.
+- [Python docs: mapping types](https://docs.python.org/3/library/stdtypes.html#typesmapping) and [glossary: hashable](https://docs.python.org/3/glossary.html#term-hashable)
+  Use for: exact behaviour of each dict method, insertion order, which objects can be keys.
+
+- [Python tutorial: Errors and Exceptions](https://docs.python.org/3/tutorial/errors.html)
+  Official. Use for: handling, raising, chaining, user-defined exceptions. Lesson 0012's primary source.
+- [Python docs: built-in exceptions](https://docs.python.org/3/library/exceptions.html#exception-hierarchy)
+  Use for: the class tree, i.e. what an `except` line really catches.
+
 ## Wisdom (Communities)
 
 - [Redis community hub](https://redis.io/community/): the official forums and Discord. Use for: internals and ops questions.

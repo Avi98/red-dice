@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0010 · Test epoll without epoll</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">Lesson 0010 · pytest, part 1 · Fixes <a href="../../lessons/gaps-and-mistakes.md">G-45 and G-46</a> · runs on your Mac, no Docker</p>
+<h1>Test epoll without epoll</h1>
+<p class="subtitle">A fixture hands each test what it needs. A mock stands in for what your machine doesn't have.</p>
+
+<div class="win">
+  <strong>Your win</strong>
+  Four tests for <code>notifier.py</code> that run on your Mac in under a second, and that would have caught <a href="../../lessons/gaps-and-mistakes.md">G-33</a>, the day <code>unregister</code> closed the whole epoll. The checker prints <code>5 / 5 passed</code>.
+</div>
+
+<div class="recall">
+  <p>From <a href="0008-every-client-ends-clean-up-once.html">lesson 0008</a>: when one client leaves, what are the three cleanup steps, in order? And which object must <em>stay open</em>?</p>
+  <details><summary>Check</summary><p>Unregister, close the client socket, forget it. The <a href="../reference/glossary.html#epoll-instance">epoll instance</a> stays open, because every other client is registered there.</p></details>
+</div>
+
+<h2>1 · The first failure comes before any test</h2>
+<p>I wrote a one-line test that only imports <code>Epoll</code>, and ran it on your Mac:</p>
+<pre>src/redis_event_loop/core/notifier.py:11: in Epoll
+    ) -&gt; select.epoll:
+         ^^^^^^^^^^^^
+AttributeError: module 'select' has no attribute 'epoll'</pre>
+<p>No test ran. On Python 3.12, a return annotation is <em>evaluated</em> when <code>def</code> runs, which is during import. And pytest imports your test files while it is <strong>collecting</strong> tests, before any test or fixture starts. So nothing inside a test can rescue this import. The module has to import cleanly by itself.</p>
+
+<h2>2 · A test is a function with an <code>assert</code></h2>
+<p>pytest collects files named <code>test_*.py</code> and runs the functions in them named <code>test_*</code> (<a href="https://docs.pytest.org/en/stable/explanation/goodpractices.html#conventions-for-python-test-discovery">discovery rules</a>). A useful test has three parts: set up, do <em>one</em> thing, check the result.</p>
+
+<h2>3 · Worked example: a socket that isn't there</h2>
+<p><code>Beacon</code> wraps a socket the way your <code>Epoll</code> wraps <code>select.epoll</code>. We want to test it without a network.</p>
+<pre>import socket
+from unittest.mock import Mock
+import pytest
+
+class Beacon:
+    def __init__(self):
+        self._sock = socket.socket()
+    def send(self, msg):
+        self._sock.sendall(msg)
+
+<span class="hl">@pytest.fixture</span>
+def sock(monkeypatch):
+    sock = Mock(spec=["sendall", "close"])
+    monkeypatch.setattr(socket, "socket", Mock(return_value=sock))
+    return sock
+
+def test_send_passes_the_bytes_on(<span class="hl" style="width:auto">sock</span>):
+    Beacon().send(b"hi")
+    sock.sendall.assert_called_once_with(b"hi")</pre>
+<p>Three tools are at work:</p>
+<ol>
+  <li><strong><a href="../reference/glossary.html#fixture">Fixture</a>.</strong> The test names <code>sock</code> as a parameter, so pytest runs the function called <code>sock</code> and passes in what it returns. By default each test gets a fresh one (<a href="https://docs.pytest.org/en/stable/how-to/fixtures.html#fixture-scopes">scopes</a>), so tests can't affect each other.</li>
+  <li><strong><a href="../reference/glossary.html#monkeypatch">monkeypatch</a>.</strong> A fixture built into pytest. It swaps an attribute and <a href="https://docs.pytest.org/en/stable/how-to/monkeypatch.html">puts it back</a> after the test.</li>
+  <li><strong><a href="../reference/glossary.html#mock">Mock</a>.</strong> A stand-in object that records every call, so you can ask about the calls afterwards.</li>
+</ol>
+<p>There are two mocks here. <code>socket.socket</code> is something you <em>call</em> to get a socket, so its replacement needs a <code>return_value</code>: the fake socket itself. <code>select.epoll</code> works the same way.</p>
+
+<h3>Why <code>spec</code>?</h3>
+<p>A plain <code>Mock()</code> accepts any method name, so the typo <code>regster</code> would pass. With <code><a href="https://docs.python.org/3/library/unittest.mock.html#the-mock-class">spec</a>=[…]</code>, any name outside the list raises <code>AttributeError</code>.</p>
+
+<h2>4 · What a mock can't tell you</h2>
+<p>A mock proves that your code <em>makes a call</em>. It doesn't prove that the kernel would accept it.</p>
+<p>G-36 is an example. You could tell the fake <code>unregister</code> to raise <code>ConnectionError</code>, and a test of your <code>except ConnectionError</code> branch would pass. Real epoll never raises that there: for an unknown fd you get <code>FileNotFoundError</code>. The test would be green for something that can't happen.</p>
+<p>Mocks also tie tests to <em>how</em> a call is written. <code>register(7, 1)</code> and <code>register(fd=7, eventmask=1)</code> are the same to epoll, but not to this mock.</p>
+<p>That's why you also need <a href="../reference/glossary.html#integration-test">integration tests</a>, with a real epoll and real sockets. They come next.</p>
+
+<h3>Drill: type the line</h3>
+<div class="drill">
+  <div class="item" data-hint="It's a decorator from the pytest module." data-accept="@pytest.fixture||@pytest.fixture()"><p>Mark the next function as a fixture.</p></div>
+  <div class="item" data-hint="Format: raw.method.assert_called_once_with(the arguments)" data-accept="raw.modify.assert_called_once_with(7, 1)"><p>Check that the fake <code>raw</code> got exactly one call: <code>modify(7, 1)</code>.</p></div>
+  <div class="item" data-hint="Set the attribute that decides what a mocked call gives back." data-accept="raw.poll.return_value = []"><p>Make <code>raw.poll(…)</code> return an empty list.</p></div>
+  <div class="item" data-hint="Format: raw.method.assert_…(). It takes no arguments." data-accept="raw.close.assert_not_called()"><p>Check that <code>raw.close</code> was <em>never</em> called.</p></div>
+</div>
+
+<h2>5 · Build it</h2>
+<ol class="steps">
+  <li><strong>Make <code>notifier.py</code> importable on your Mac.</strong> Then this prints nothing:
+<pre>uv run python -c "import redis_event_loop.core.notifier"</pre>
+    <details><summary>Hint</summary><p>You want Python to <em>postpone</em> evaluating annotations. One <code>from __future__ import …</code> line at the top of the file does that (<a href="https://docs.python.org/3/library/__future__.html">docs</a>).</p></details></li>
+  <li><strong>Create <code>tests/test_notifier.py</code></strong> with a fixture <code>raw</code>: a fake epoll with the five methods your wrapper uses, patched in as what <code>select.epoll()</code> returns.
+    <details><summary>Hint: <code>setattr</code> raises AttributeError</summary><p>monkeypatch refuses to replace an attribute that doesn't exist, and on your Mac <code>select.epoll</code> doesn't. Look at <code>setattr</code>'s last parameter in the <a href="https://docs.pytest.org/en/stable/how-to/monkeypatch.html">monkeypatch docs</a>.</p></details>
+    <details><summary>Hint: <code>select.EPOLLIN</code> is missing too</summary><p>It's just the number 1. Any int will do, since the fake doesn't interpret it.</p></details></li>
+  <li><strong>Write one test each</strong> for <code>register</code>, <code>modify</code>, <code>wait</code> and <code>unregister</code>. Run them with <code>uv run pytest</code>.
+    <details><summary>Hint: <code>wait</code></summary><p>Two things matter: the events come back to the caller, and the timeout you passed reaches <code>poll</code>.</p></details></li>
+  <li><strong>Watch them fail.</strong> A test you've never seen fail may be checking nothing. This breaks <code>Epoll</code> in four ways, in memory only, and runs your tests against each:
+<pre>uv run python docs/teach/assets/check_notifier_tests.py</pre>
+    <details><summary>Hint: “missed: unregister() also closes the whole epoll”</summary><p>Your test checks what <em>should</em> happen. What must <em>not</em> happen?</p></details></li>
+  <li><strong>Repair <code>make test</code></strong>. It currently stops with <code>pytest: No such file or directory</code>.
+    <details><summary>Hint</summary><p>There are three problems: pytest lives in <code>.venv</code> (how do you run it by hand?), <code>--cov</code> needs the pytest-cov plugin, which isn't in your dev group, and <code>just_one_sql</code> isn't this project.</p></details></li>
+</ol>
+
+<h2>6 · Quiz: retrieval</h2>
+<div class="quiz">
+  <div class="q" data-answer="2">
+    <p>1. When does an import at the top of a test file run?</p>
+    <div class="opts">
+      <button class="opt" data-why="Fixtures run later, which is why monkeypatch can't rescue a broken import.">During fixture setup</button>
+      <button class="opt" data-why="By then the module has long been imported.">During first assertion</button>
+      <button class="opt" data-why="pytest imports the file to find its tests, before any fixture runs.">During test collection</button>
+      <button class="opt" data-why="Teardown is the end of a test. The import comes before the first one.">During fixture teardown</button>
+    </div>
+  </div>
+  <div class="q" data-answer="1">
+    <p>2. <code>async_tcp_server.py</code> says <code>from …core.notifier import Epoll</code>. To give the server a fake <em>wrapper</em>, which name do you patch?</p>
+    <div class="opts">
+      <button class="opt" data-why="The server already has its own name for the class, and that one still points to the real Epoll.">notifier.Epoll</button>
+      <button class="opt" data-why="Patch where the name is looked up, not where it's defined.">async_tcp_server.Epoll</button>
+      <button class="opt" data-why="That fakes the kernel object inside the real wrapper, not the wrapper itself.">select.epoll</button>
+      <button class="opt" data-why="main.py never mentions Epoll.">main.Epoll</button>
+    </div>
+  </div>
+  <div class="q" data-answer="3">
+    <p>3. All your mock tests are green. What have you shown?</p>
+    <div class="opts">
+      <button class="opt" data-why="No kernel was involved, so it had no chance to object.">The kernel accepts them</button>
+      <button class="opt" data-why="No client and no server ran. That's an integration test.">Clients receive their replies</button>
+      <button class="opt" data-why="The server's loop never ran in these tests.">The loop survives resets</button>
+      <button class="opt" data-why="That's all a mock can see: which calls were made, and with what.">Epoll makes these calls</button>
+    </div>
+  </div>
+  <p class="score"></p>
+</div>
+<p class="note">Question 2 is the most common mocking mistake. The Python docs explain it in <a href="https://docs.python.org/3/library/unittest.mock.html#where-to-patch">Where to patch</a>.</p>
+
+<h2>7 · Primary source</h2>
+<p>Read pytest's <a href="https://docs.pytest.org/en/stable/how-to/fixtures.html"><strong>How to use fixtures</strong></a>, from the start to “Fixtures are reusable”. To keep at hand: the <a href="../reference/pytest.html">pytest sheet</a>.</p>
+
+<p class="note"><strong>Next:</strong> integration tests. A real client connects, sends bytes and hangs up, and the server must survive. That brings in <code>yield</code> fixtures, which clean up after themselves, and one problem to solve first: <code>start()</code> never returns, so a test has no way to stop your server.</p>
+
+<footer>
+  <p><strong>Stuck or curious?</strong> Paste your test file or the checker's output to your teacher agent. Or ask, for example: “when should I use a hand-written fake instead of a Mock?”, “what does <code>side_effect</code> do?”, or “how would I test <code>resp.py</code>?” (it needs no mocks at all. Why not?).</p>
+  <p>Previous: <a href="0009-one-frame-in-one-value-out.html">0009 · One frame in, one value out</a> · Next: <a href="0011-a-dict-is-a-tiny-redis.html">0011 · A dict is a tiny Redis</a> · <a href="../reference/glossary.html">Glossary</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/drill.js"></script>
+</body>
+</html>
